@@ -37,6 +37,15 @@ var JJ_PROVIDERS = [
 ];
 var JJ_PROVIDER_KEYS = JJ_PROVIDERS.map((provider) => provider.key);
 
+// src/util/caidou/danmu-defaults.js
+var danmuPort = 9999;
+var danmuToken = "87654321";
+var danmuOrigin = "http://127.0.0.1:" + danmuPort;
+var builtinDanmuSource = {
+  address: danmuOrigin + "/" + danmuToken,
+  name: "内置弹幕"
+};
+
 // src/index.config.js
 var index_config_default = {
   tgvideo: { channels: [], pageSize: 20, replyLimit: 300, includeComments: true, filterAds: true },
@@ -138,12 +147,7 @@ var index_config_default = {
     password: ""
   },
   danmu: {
-    urls: [
-      { address: "https://dm.87445211.xyz/87654321", name: "默认1" },
-      { address: "https://dm.stardm.us.kg:443/87654321", name: "默认2" },
-      { address: "https://danmu.2019279.xyz/87654321", name: "默认3" },
-      { address: "https://danmu.14812910.xyz/87654321", name: "默认4" }
-    ],
+    urls: [builtinDanmuSource],
     autoPush: true
   },
   t4: {

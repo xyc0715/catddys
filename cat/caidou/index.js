@@ -42915,3 +42915,6063 @@ globalThis.__DOUBILINE_TEST = { SEG, KEEP, filterVod, filterDetailResult, wrapAp
   globalThis.__SPIDER_TWEAK_TEST = { SEG, todayStr, applyList, REMOVE_KEYS };
 })();
 // ===== spider-remove-uptdate-v1 (appended segment) end =====
+// ===== dashixiong-fix-v3 (appended segment) =====
+// v113 三修：2026-12-12 实证对比——现协议 video_detail 线路与大师兄 App 截图逐项一致
+// （独家1/大师兄/独家2/独家4/独家5·2集/TX/YK/QY/独家7/独家9…），数据源没变、不用重写协议。
+// 真故障在 play：探活 httpReq 全量读 body（fetch r.text()），媒体服务器忽略 Range 时
+// 把整文件下完才返回，慢线单探活可达 132s（大师兄线实测），客户端先判失败；
+// 直链 m3u8 线（大师兄/澳门）还先串行绕 parse 主机。v3：探活只读首 8KB 即断开、
+// 全部传输硬截止（Promise.race + node 定时销毁）、直链候选与 parse 并行竞速、
+// play 总上限 12s 必返回（有候选回候选、直链回直链）。
+// v112 二修：2026-12-12 实测 API/nav/list/search/detail 全 code=1、解析与媒体仍通，
+// 但多个 parse 主机（43.248.131.198 / j.zgwanyuan.com 等）间歇 12s 超时。v1 play 串行
+// 逐个试 parse 接口、每路 httpReq 三传输各等满超时，最坏 >2 分钟，客户端先判失败。
+// v2：httpReq 超时改为全程总预算（多传输共享）；play 的 parse 接口并行竞速、
+// 首个探活通过即返回，整体软时限 16s，超时回首个候选。协议常量不变。
+// 大师兄修复（v88）：服务端实测仍活（nav/video_list/search/video_detail 全 code=1，
+// 解析接口与 RSA 解密、媒体直链均通），原实现脆弱点：
+// 1) 单传输 Se(axios) 一次失败即抛错，home 直接 500、play 返回空；
+// 2) play 探活门控过严——解析成功但媒体探活失败/超时（18s 总时限）就丢弃地址返回空。
+// 本段整体替换 dashixiong 的 api（保留 meta/名 Da 大师兄），协议常量与原包一致，
+// 传输多路兜底 Se→fetch→node:http/https 并逐路打日志，play 探活只记录不门控，
+// 解析候选逐个试、保留首个可用候选。详情 id 沿用 dsx:base64url 旧格式兼容旧收藏。
+// 日志 [dsxFix]，整段可删回滚。
+;(() => {
+'use strict';
+const SEG = 'dashixiong-fix-v3';
+const log = (...a) => { try { console.log('[dsxFix]', new Date().toISOString(), ...a); } catch (e) {} };
+const warn = (...a) => { try { console.warn('[dsxFix]', new Date().toISOString(), ...a); } catch (e) {} };
+const crypto = require('node:crypto');
+const API = 'http://app2.dsx.ac/ndsx.php/v7/logs';
+const BUILD = '1791855838435';
+const PK = 'com.zyx.cheyong';
+const UA = 'Dart/3.13 (dart:io)';
+const HEADERS = { 'User-Agent': UA, 'Content-Type': 'text/plain', version: '2.0.0', 'version-number': '220', 'pk-id': PK, 'build-time': BUILD, platform: 'ios', 'platform-version': 'Version 27.2 (Build 24B5110a)' };
+const KEY = crypto.createHash('md5').update(BUILD + '^~!@#[-' + PK).digest();
+const RSA = Object.fromEntries(Object.entries({
+  p: 'fbc7ab9d75533e39971e41b554990a57149ea3d115298d9d17630138a40f315339b7a69c6254dde2ffed520f5ad8c48fd2ef18ffd6c97ea0ca8d7329cf0146d5',
+  q: 'f36bda059d298c1cf92fae597fcccc5ccb715e3935b485cb4185d20c6c19a3249ca195f4e604ebf1c26f08f75174e72764499d722ee2e10232f16e3aacd9f0fb',
+  dp: '7f28e1d0bd6f944eabb6d942c67e208dc85932ad273dfc4aa984141ad228e6257d51f670a6ecebbf78b81828af1e296fe5fd61a7dc87994f85dd189bb5f3941d',
+  dq: '6d86a9a2bd0464b6e4a83f9aa596509db02c6268fb712e8236093069c67a029e069bee0d333223b7b3f4a1e42612a3af65c079c756b15eecce5f3369d33c7ce1',
+  qi: '88911352f605c0254a3464d8333520eefdd06e5a985c1f88873714dfbb0764e9fa6b8e95e5e24369d6af22fb849a8c491d64f26e2fb566437b2de514838ca50b',
+}).map(([k, v]) => [k, BigInt('0x' + v)]));
+const Mi = (t) => String(t ?? '').trim();
+const TPr = (t) => Mi(t).replace(/[$#]/g, '_');
+const outPage = (t) => { const e = Math.trunc(Number(t)); return Number.isSafeInteger(e) && e > 0 ? e : 1; };
+let testTransport = null;
+
+function validUrl(t) {
+  try { const e = new URL(Mi(t)); return /^https?:$/.test(e.protocol) && !e.username && !e.password ? e.href : ''; } catch (e) { return ''; }
+}
+function cleanHeaders(t) {
+  const e = {};
+  const entries = t && typeof t === 'object' ? Object.entries(t)
+    : Mi(t).split(/\r?\n|\\n/).map((n) => { const i = n.indexOf(':'); return i > 0 ? [n.slice(0, i).trim(), n.slice(i + 1).trim()] : []; });
+  for (const [n, i] of entries) {
+    if (!n || /^(host|content-length|connection|range|cookie|authorization)$/i.test(n)) continue;
+    e[n] = String(i);
+  }
+  return e;
+}
+
+// ---- transports: each returns {status, text} ----
+async function viaSe(url, opt) {
+  const r = await Se({ url, method: opt.method || 'GET', headers: opt.headers || {}, data: opt.body,
+    responseType: 'text', timeout: opt.timeout, signal: AbortSignal.timeout(opt.timeout),
+    maxRedirects: 4, validateStatus: () => true, maxContentLength: opt.maxBytes || 4 * 1024 * 1024, maxBodyLength: opt.maxBytes || 4 * 1024 * 1024 });
+  return { status: r.status, text: typeof r.data === 'string' ? r.data : JSON.stringify(r.data) };
+}
+async function viaFetch(url, opt) {
+  const r = await fetch(url, { method: opt.method || 'GET', headers: opt.headers || {}, body: opt.body,
+    signal: AbortSignal.timeout(opt.timeout), redirect: 'follow' });
+  const cap = opt.maxBytes || 4 * 1024 * 1024;
+  if (!r.body || typeof r.body.getReader !== 'function') return { status: r.status, text: (await r.text()).slice(0, cap) };
+  const reader = r.body.getReader(); const chunks = []; let len = 0;
+  try {
+    while (len < cap) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); len += value.length;
+    }
+  } finally { try { await reader.cancel(); } catch (e) {} }
+  return { status: r.status, text: Buffer.concat(chunks.map((c) => Buffer.from(c))).subarray(0, cap).toString('utf8') };
+}
+function viaNode(url, opt) {
+  return new Promise((resolve, reject) => {
+    let u; try { u = new URL(url); } catch (e) { return reject(e); }
+    const lib = require(u.protocol === 'https:' ? 'node:https' : 'node:http');
+    const req = lib.request(u, { method: opt.method || 'GET', headers: opt.headers || {}, timeout: opt.timeout }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        return resolve(viaNode(new URL(res.headers.location, u).href, opt));
+      }
+      const cap = opt.maxBytes || 4 * 1024 * 1024;
+      const chunks = []; let len = 0; let settled = false;
+      const finish = () => { if (!settled) { settled = true; resolve({ status: res.statusCode, text: Buffer.concat(chunks).subarray(0, cap).toString('utf8') }); } };
+      res.on('data', (c) => { len += c.length; if (len <= cap) chunks.push(c); if (len >= cap) { try { res.destroy(); } catch (e) {} finish(); } });
+      res.on('end', finish);
+      res.on('error', finish);
+    });
+    const hardTimer = setTimeout(() => req.destroy(new Error('node hard deadline')), opt.timeout);
+    req.on('close', () => clearTimeout(hardTimer));
+    req.on('timeout', () => req.destroy(new Error('node transport timeout')));
+    req.on('error', reject);
+    if (opt.body) req.write(opt.body);
+    req.end();
+  });
+}
+const TRANSPORTS = [
+  ['se', () => typeof Se !== 'undefined' && Se, viaSe],
+  ['fetch', () => typeof fetch === 'function', viaFetch],
+  ['node', () => true, viaNode],
+];
+async function httpReq(url, opt = {}) {
+  const timeout = opt.timeout || 12000;
+  if (testTransport) return testTransport(url, { ...opt, timeout });
+  const deadline = Date.now() + timeout;
+  let lastErr = null;
+  const order = opt.order ? opt.order.map((n) => TRANSPORTS.find((t) => t[0] === n)).filter(Boolean) : TRANSPORTS;
+  for (const [name, avail, fn] of order) {
+    if (!avail()) continue;
+    const remain = deadline - Date.now();
+    if (remain < 800) { warn('http', opt.tag || '', 'budget exhausted before via=' + name); break; }
+    const t0 = Date.now();
+    try {
+      const r = await Promise.race([
+        fn(url, { ...opt, timeout: remain }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('hard deadline via ' + name)), remain)),
+      ]);
+      log('http', opt.tag || '', 'via=' + name, 'status=' + r.status, 'ms=' + (Date.now() - t0), 'len=' + (r.text ? r.text.length : 0));
+      if (r.status >= 200 && r.status < 400) return r;
+      lastErr = new Error('HTTP ' + r.status + ' via ' + name);
+    } catch (e) {
+      lastErr = e;
+      warn('http', opt.tag || '', 'via=' + name, 'FAIL', 'ms=' + (Date.now() - t0), e && (e.code || e.message));
+    }
+  }
+  throw lastErr || new Error('no transport');
+}
+
+function encBody(method, data) {
+  const iv = crypto.randomBytes(16);
+  const c = crypto.createCipheriv('aes-128-cbc', KEY, iv);
+  const plain = JSON.stringify({ method, data: { ...(data || {}), token: '' }, csrf: Date.now() });
+  return Buffer.concat([iv, c.update(plain), c.final()]).toString('base64url');
+}
+async function apiCall(method, data) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const r = await httpReq(API, { method: 'POST', headers: HEADERS, body: encBody(method, data), timeout: 12000, tag: 'api:' + method + '#' + attempt });
+      let j; try { j = JSON.parse(r.text); } catch (e) { throw new Error('api non-json len=' + r.text.length); }
+      log('api', method, 'code=' + j.code, 'msg=' + Mi(j.msg));
+      if (Number(j.code) !== 1) throw new Error('api code=' + j.code + ' msg=' + Mi(j.msg));
+      return j;
+    } catch (e) { lastErr = e; warn('api', method, 'attempt=' + attempt, 'FAIL', e && e.message); }
+  }
+  throw lastErr;
+}
+
+function modpow(t, e, r) { let n = 1n; for (t %= r; e > 0n; e >>= 1n, t = (t * t) % r) if (e & 1n) n = (n * t) % r; return n; }
+function rsaDecrypt(t) {
+  if (t && typeof t === 'object') return t;
+  const e = Mi(t);
+  if (/^[\[{]/.test(e)) return JSON.parse(e);
+  if (validUrl(e)) return { url: e };
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(e) || e.length % 4 === 1) throw new Error('parse resp encoding invalid');
+  const r = Buffer.from(e, 'base64');
+  if (!r.length || r.length % 128 || r.length > 16384) throw new Error('parse resp block invalid');
+  const { p, q, dp, dq, qi } = RSA; const c = [];
+  for (let u = 0; u < r.length; u += 128) {
+    const x = BigInt('0x' + r.subarray(u, u + 128).toString('hex'));
+    if (x >= p * q) throw new Error('parse resp block invalid');
+    const l = modpow(x, dp, p), d = modpow(x, dq, q), f = (((l - d) % p) + p) % p;
+    const buf = Buffer.from((d + q * ((qi * f) % p)).toString(16).padStart(256, '0'), 'hex');
+    const h = buf.indexOf(0, 2);
+    if (buf[0] !== 0 || ![1, 2].includes(buf[1]) || h < 10) throw new Error('parse resp padding invalid');
+    c.push(buf.subarray(h + 1));
+  }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(c)));
+}
+function extractMedia(t) {
+  if (Array.isArray(t)) { for (const e of t) { const r = extractMedia(e); if (r) return r; } return null; }
+  if (typeof t === 'string') return validUrl(t) ? { url: validUrl(t), headers: {} } : null;
+  if (!t || typeof t !== 'object') return null;
+  if (t.code != null && ![1, 200].includes(Number(t.code))) return null;
+  if (validUrl(t.url)) return { url: validUrl(t.url), headers: cleanHeaders(t.headers || t.header) };
+  return t.data ? extractMedia(t.data) : null;
+}
+const vodItem = (t) => ({ vod_id: Mi(t.vod_id), vod_name: Mi(t.vod_name), vod_pic: Mi(t.vod_pic), vod_remarks: Mi(t.vod_remarks || t.vod_state) });
+function listResult(t, page) {
+  const r = (Array.isArray(t.data) ? t.data : []).filter((i) => i && i.vod_id && i.vod_name).map(vodItem);
+  const n = Math.max(1, Number(t.limit) || 21);
+  return { page: outPage(t.page || page), pagecount: Math.max(1, Number(t.pagecount) || Math.ceil((Number(t.total) || r.length) / n)), limit: n, total: Math.max(0, Number(t.total) || r.length), list: r };
+}
+const FALLBACK_CLASS = [
+  { type_id: '1', type_name: '电影' }, { type_id: '2', type_name: '剧集' },
+  { type_id: '3', type_name: '综艺' }, { type_id: '4', type_name: '动漫' },
+  { type_id: '63', type_name: '短剧' }, { type_id: '64', type_name: 'AI漫剧' },
+  { type_id: '62', type_name: '少儿' },
+];
+
+async function home() {
+  try {
+    const t = await apiCall('nav');
+    const e = [], r = {};
+    for (const n of Array.isArray(t.data) ? t.data : []) {
+      const i = Mi(n && n.type_id), s = Mi(n && n.type_name);
+      if (!i || !s || i === '58') continue;
+      e.push({ type_id: i, type_name: s }); r[i] = [];
+      for (const a of ['class', 'area', 'lang', 'year']) {
+        const o = Mi(n.type_extend && n.type_extend[a]).split(',').map(Mi).filter((c) => c && !/^全部/.test(c));
+        if (o.length) r[i].push({ key: a, name: '', init: '', value: [{ n: '全部', v: '' }, ...[...new Set(o)].map((c) => ({ n: c, v: c }))] });
+      }
+    }
+    log('home classes=' + e.length);
+    return { class: e.length ? e : FALLBACK_CLASS, filters: r };
+  } catch (e) {
+    warn('home FAIL, fallback classes', e && e.message);
+    return { class: FALLBACK_CLASS, filters: {} };
+  }
+}
+async function category(req) {
+  const e = (req && req.body) || {}, r = e.filters || {}, n = outPage(e.page);
+  try {
+    const i = await apiCall('video_list', { tid: Mi(r.cateId ?? e.id), pg: n, class: Mi(r.class), area: Mi(r.area), year: Mi(r.year), lang: Mi(r.lang), order: 'time' });
+    const res = listResult(i, n);
+    log('category tid=' + Mi(r.cateId ?? e.id), 'page=' + n, 'list=' + res.list.length, 'total=' + res.total);
+    return res;
+  } catch (err) { warn('category FAIL', err && err.message); return { page: n, pagecount: n, limit: 21, total: 0, list: [] }; }
+}
+async function search(req) {
+  const e = (req && req.body) || {}, r = outPage(e.page), n = Mi(e.wd);
+  if (!n) return { page: r, pagecount: r, list: [] };
+  try {
+    const res = listResult(await apiCall('search', { text: n, pg: r }), r);
+    log('search wd=' + n, 'list=' + res.list.length, 'total=' + res.total);
+    return res;
+  } catch (err) { warn('search FAIL', err && err.message); return { page: r, pagecount: r, list: [] }; }
+}
+async function detail(req) {
+  const e = req && req.body && req.body.id;
+  const r = Mi(Array.isArray(e) ? e[0] : e);
+  if (!/^\d+$/.test(r)) return { list: [] };
+  try {
+    const i = (await apiCall('video_detail', { id: r, sign_md5: '', apk_path: '', apk_length: 0 })).data;
+    const info = i && i.vod_info;
+    if (!info || Mi(info.vod_id) !== r) { warn('detail id mismatch', r); return { list: [] }; }
+    const s = { ...vodItem(info) };
+    for (const u of ['vod_year', 'vod_area', 'vod_lang', 'vod_content', 'vod_actor', 'vod_director', 'type_name']) s[u] = Mi(info[u]);
+    const a = [], o = [], c = new Map();
+    for (const u of Array.isArray(info.vod_url_with_player) ? info.vod_url_with_player : []) {
+      const x = { code: Mi(u.code), parseApi: Mi(u.parse_api), extraParseApi: Mi(u.extra_parse_api),
+        secret: Mi(u.secret_parse_api_url), headers: cleanHeaders(u.headers) };
+      const l = [];
+      for (const p of Mi(u.url).split('#')) {
+        const h = p.indexOf('$'), m = p.slice(h + 1).trim();
+        if (h < 1 || !m) continue;
+        l.push(TPr(p.slice(0, h)) + '$' + 'dsx:' + Buffer.from(JSON.stringify({ ...x, url: m })).toString('base64url'));
+      }
+      if (!l.length) continue;
+      const d = TPr(u.name || u.code || '线路'), f = (c.get(d) || 0) + 1;
+      c.set(d, f); a.push(d + (f > 1 ? '(' + f + ')' : '')); o.push(l.join('#'));
+    }
+    s.vod_play_from = a.join('$$$'); s.vod_play_url = o.join('$$$');
+    log('detail id=' + r, 'lines=' + a.length, a.join(','));
+    return { list: [s] };
+  } catch (err) { warn('detail FAIL', err && err.message); return { list: [] }; }
+}
+async function probeMedia(url, headers) {
+  const t0 = Date.now();
+  try {
+    const r = await httpReq(url, { method: 'GET', headers: { ...headers, Range: 'bytes=0-4095' }, timeout: 4000, maxBytes: 8192, order: ['fetch', 'node', 'se'], tag: 'probe' });
+    const head = (r.text || '').slice(0, 64);
+    const ok = r.status === 200 || r.status === 206;
+    log('probe status=' + r.status, 'ms=' + (Date.now() - t0), 'hls=' + /#EXTM3U/.test(head), 'host=' + new URL(url).host);
+    return ok;
+  } catch (e) {
+    warn('probe FAIL ms=' + (Date.now() - t0), e && (e.code || e.message), 'host=' + (() => { try { return new URL(url).host; } catch (_) { return '?'; } })());
+    return false;
+  }
+}
+async function play(req) {
+  const empty = { parse: 0, url: '', header: {} };
+  const r = Mi(req && req.body && req.body.id);
+  let i = null;
+  try {
+    if (r.startsWith('dsx:') && r.length <= 65536) i = JSON.parse(Buffer.from(r.slice(4), 'base64url'));
+    else if (validUrl(r) && /\.(m3u8|mp4|mkv|mov)(?:[?#]|$)/i.test(r)) i = { url: r };
+  } catch (e) { warn('play id parse FAIL', e && e.message); }
+  if (!i || typeof i.url !== 'string' || !i.url) { warn('play bad id'); return empty; }
+  const baseHeaders = { 'User-Agent': UA, ...cleanHeaders(i.headers) };
+  const candidates = [];
+  const isDirect = !!(validUrl(i.url) && /\.(m3u8|mp4|mkv|mov)(?:[?#]|$)/i.test(i.url));
+  const t0 = Date.now();
+  const consider = async (media, source) => {
+    if (!media || !media.url) return null;
+    const headers = { ...baseHeaders, ...cleanHeaders(media.headers) };
+    const ok = await probeMedia(media.url, headers);
+    const cand = { parse: 0, url: media.url, header: headers };
+    candidates.push(cand);
+    log('play candidate source=' + source, 'probeOk=' + ok, 'host=' + new URL(media.url).host, 'ms=' + (Date.now() - t0));
+    return ok ? cand : null;
+  };
+  const tasks = [];
+  if (isDirect) tasks.push(consider({ url: i.url, headers: {} }, 'direct').catch(() => null));
+  if (i.secret) {
+    tasks.push((async () => {
+      try {
+        const o = await apiCall('secret_parse_api_url', { url: i.url, player_code: Mi(i.code) });
+        return await consider(extractMedia(o.data), 'secret');
+      } catch (e) { warn('play secret FAIL', e && e.message); return null; }
+    })());
+  } else {
+    const apis = [...new Set([i.parseApi, ...Mi(i.extraParseApi).split(/\r?\n/)].map(Mi).filter(validUrl))].slice(0, 4);
+    log('play code=' + Mi(i.code), 'parseApis=' + apis.length, 'direct=' + isDirect, 'parallel race cap=12s');
+    for (const a of apis) {
+      tasks.push((async () => {
+        try {
+          const u = a.includes('{url}') ? a.split('{url}').join(encodeURIComponent(i.url)) : a + encodeURIComponent(i.url);
+          const resp = await httpReq(u, { method: 'GET', headers: { 'User-Agent': UA }, timeout: 7000, maxBytes: 262144, tag: 'parse' });
+          return await consider(extractMedia(rsaDecrypt(resp.text)), 'parse:' + new URL(a).host);
+        } catch (e) { warn('play parse FAIL', a.slice(0, 60), e && e.message); return null; }
+      })());
+    }
+  }
+  const hit = await new Promise((resolve) => {
+    let pending = tasks.length, done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    if (!pending) return finish(null);
+    const timer = setTimeout(() => { log('play cap 12s reached, candidates=' + candidates.length); finish(null); }, 12000);
+    for (const t of tasks) t.then((h) => {
+      if (h) { clearTimeout(timer); log('play return race winner ms=' + (Date.now() - t0), 'host=' + new URL(h.url).host); finish(h); }
+      else if (--pending === 0) { clearTimeout(timer); finish(null); }
+    });
+  });
+  if (hit) return hit;
+  if (candidates.length) {
+    log('play return first candidate despite probe fail ms=' + (Date.now() - t0), 'candidates=' + candidates.length, 'host=' + new URL(candidates[0].url).host);
+    return candidates[0];
+  }
+  if (isDirect) {
+    log('play return direct url unprobed ms=' + (Date.now() - t0), 'host=' + new URL(i.url).host);
+    return { parse: 0, url: i.url, header: baseHeaders };
+  }
+  warn('play no candidate ms=' + (Date.now() - t0));
+  return empty;
+}
+
+const api = async (t) => {
+  t.post('/init', async () => ({}));
+  t.post('/home', home);
+  t.post('/category', category);
+  t.post('/search', search);
+  t.post('/detail', detail);
+  t.post('/play', play);
+};
+try {
+  const origBr = $Br;
+  if (typeof origBr === 'function') {
+    $Br = function (ctx) {
+      const r = origBr.apply(this, arguments);
+      if (r && typeof r.then === 'function') {
+        return r.then((list) => {
+          try {
+            const entry = Array.isArray(list) ? list.find((s) => s && s.meta && s.meta.key === 'dashixiong') : null;
+            if (entry && entry.api !== api) {
+              entry.api = api;
+              log('dashixiong api replaced, name kept=' + entry.meta.name, 'spiders=' + list.length);
+            } else if (!entry) warn('dashixiong entry not found');
+          } catch (e) { warn('replace failed', e && e.message); }
+          return list;
+        });
+      }
+      return r;
+    };
+    log('segment loaded (' + SEG + '), $Br wrapped');
+  } else warn('segment loaded but $Br not a function, wrap skipped');
+} catch (e) { warn('segment load failed', e && e.message); }
+globalThis.__DSXFIX_TEST = { SEG, api, setTransport: (fn) => { testTransport = fn; } };
+})();
+// ===== pikpak-v7 (appended segment) =====
+// PikPak v7（2026-12-12 Kimura 指令，基线 v115 定版）：完整对齐完整版 py
+//  PikPak__-pikpak_1_fyms.py 全部逻辑转 JS：网页客户端协议（.com 域名、captcha 盐链、
+//  auth/signin 登录、drive/share 列目录、share/file_info 取链、_pick_link 选链、
+//  搜索框贴分享链接、我的分享保存/删除、添加链接/换账号入口）。
+//  猫包形态适配：账号走控制台 PikPak 页签（原包 Uc 表单）、分享链接走铅笔多链接+我的分享、
+//  Cd PikPak / Cd pikpak分享 两站源（分享默认隐藏）。日志前缀 [pikpak]，凭据不入日志。
+(function () {
+  if (globalThis.__PIKPAK_V7) return;
+  globalThis.__PIKPAK_V7 = true;
+  const SEG = 'pikpak-v7';
+  const log = function () {
+    const a = ['[pikpak]'].concat(Array.prototype.map.call(arguments, function (x) { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } }));
+    try { console.log.apply(console, a); } catch (e) {}
+  };
+  const warn = function () {
+    const a = ['[pikpak]'].concat(Array.prototype.map.call(arguments, function (x) { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } }));
+    try { console.warn.apply(console, a); } catch (e) {}
+  };
+  const crypto = require('node:crypto');
+  const md5 = (s) => crypto.createHash('md5').update(String(s)).digest('hex');
+  const str = (v) => (v == null ? '' : String(v));
+  const DEFAULT_SHARE = 'https://mypikpak.com/s/VOzS7c4Lpa03GLt4goIM2zZSo2';
+  const VIDEO_EXTS = ['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v', '.ts', '.m2ts', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp', '.rmvb', '.ogv', '.f4v', '.vob'];
+  const AUDIO_EXTS = ['.mp3', '.flac', '.ogg', '.oga', '.m4a', '.m4b', '.wav', '.aac', '.opus', '.wma', '.ape', '.aiff', '.aif', '.alac'];
+  function kindOf(name, driveKind) {
+    if (driveKind === 'drive#folder') return 'folder';
+    const low = str(name).toLowerCase();
+    if (AUDIO_EXTS.some((e) => low.endsWith(e))) return 'audio';
+    if (VIDEO_EXTS.some((e) => low.endsWith(e))) return 'video';
+    return 'other';
+  }
+  function sizeText(n) {
+    n = Number(n) || 0;
+    if (n <= 0) return '';
+    if (n < 1048576) return Math.round(n / 1024) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+  function parseShare(raw) {
+    const s = str(raw).trim();
+    if (!s) return { shareId: '', parentId: '', passCode: '' };
+    let passCode = '';
+    let m = s.match(/(?:pass_code|passcode|pwd|password)=([A-Za-z0-9]{4,16})/);
+    if (m) passCode = m[1];
+    if (!passCode) { m = s.match(/(?:提取码|密码|口令)[:：\s]*([A-Za-z0-9]{4})/); if (m) passCode = m[1]; }
+    if (!passCode) { m = s.match(/\$\$\$([A-Za-z0-9]{4,16})/); if (m) passCode = m[1]; }
+    if (!passCode) { m = s.match(/\/s\/[A-Za-z0-9_-]{6,64}(?:\/[A-Za-z0-9_-]{6,64})?\s+([A-Za-z0-9]{4})(?:\s|$)/); if (m) passCode = m[1]; }
+    m = s.match(/(?:mypikpak\.(?:com|net)|pikpak\.com)\/s\/([A-Za-z0-9_-]{6,64})(?:\/([A-Za-z0-9_-]{6,64}))?/i);
+    if (m) return { shareId: m[1], parentId: m[2] || '', passCode };
+    const bare = s.split(/\s+/)[0];
+    if (/^[A-Za-z0-9_-]{6,64}$/.test(bare)) return { shareId: bare, parentId: '', passCode };
+    return { shareId: '', parentId: '', passCode };
+  }
+  async function fetchJson(method, url, headers, body) {
+    let signal;
+    try { signal = AbortSignal.timeout(25000); } catch (e) {}
+    const r = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined, signal });
+    const t = await r.text();
+    try { return JSON.parse(t); } catch (e) { return { error_code: -1, error: 'non-json http ' + r.status }; }
+  }
+  function errText(data, secrets) {
+    let text = str((data && (data.error_description || data.error)) || '未知原因');
+    (secrets || []).forEach((s) => { if (s) text = text.split(s).join('***'); });
+    return text.slice(0, 200);
+  }
+  function entriesOf(files) {
+    const out = [];
+    (files || []).forEach((f) => {
+      if (!f || !f.id || !f.name) return;
+      out.push({ id: str(f.id), name: str(f.name), kind: kindOf(f.name, str(f.kind || '')), size: Number(f.size) || 0, thumb: str(f.thumbnail_link || '') });
+    });
+    out.sort((a, b) => (a.kind === 'folder' ? 0 : 1) - (b.kind === 'folder' ? 0 : 1) || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1));
+    return out;
+  }
+  function pickLink(info) {
+    const direct = str(info && info.web_content_link);
+    if (/^https?:\/\//.test(direct)) return direct;
+    let origin = '', best = '', bestH = -1;
+    ((info && info.medias) || []).forEach((m) => {
+      const url = str(m && m.link && m.link.url);
+      if (!/^https?:\/\//.test(url)) return;
+      if (m.is_origin || str(m.category) === 'category_origin') { origin = origin || url; return; }
+      const h = Number(m.video && m.video.height) || 0;
+      if (h > bestH) { best = url; bestH = h; }
+    });
+    return origin || best;
+  }
+
+  // ---------- 完整版协议（网页客户端）：登录自己网盘 ----------
+  const WEB = {
+    cid: 'YUMx5nI8ZU8Ap8pm', secret: 'dbw2OtmVEeuUvIptb1Coyg', ver: '2.0.0', pkg: 'mypikpak.com',
+    salts: ["C9qPpZLN8ucRTaTiUMWYS9cQvWOE", "+r6CQVxjzJV6LCV", "F", "pFJRC", "9WXYIDGrwTCz2OiVlgZa90qpECPD6olt", "/750aCr4lm/Sly/c", "RB+DT/gZCrbV", "", "CyLsf7hdkIRxRm215hl", "7xHvLi2tOYP0Y92b", "ZGTXXxu8E/MIWaEDB+Sm/", "1UI3", "E7fP5Pfijd+7K+t6Tg/NhuLq0eEUVChpJSkrKxpO", "ihtqpG6FMt65+Xk+tWUH2", "NhXXU9rg4XXdzo7u5o"],
+    api: 'https://api-drive.mypikpak.com', user: 'https://user.mypikpak.com',
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36',
+  };
+  const driveState = { captcha: '', access: '', refresh: '', userId: '', username: '', loaded: false, cache: {} };
+  let driveDevice = md5('rocket-pikpak-device');
+  function setDevice(username) { driveDevice = md5(username ? 'rocket-pikpak-' + username : 'rocket-pikpak-device'); }
+  function webSign(ts) {
+    let cur = WEB.cid + WEB.ver + WEB.pkg + driveDevice + String(ts);
+    WEB.salts.forEach((s) => { cur = md5(cur + s); });
+    return '1.' + cur;
+  }
+  async function webReq(method, url, body, auth) {
+    const h = { 'User-Agent': WEB.ua, 'X-Client-ID': WEB.cid, 'X-Device-ID': driveDevice, 'X-Captcha-Token': driveState.captcha, Accept: 'application/json', 'Content-Type': 'application/json' };
+    if (auth && driveState.access) h.Authorization = 'Bearer ' + driveState.access;
+    return fetchJson(method, url, h, body);
+  }
+  async function webCaptcha(action, metaExtra) {
+    const ts = Date.now();
+    const meta = metaExtra || { client_version: WEB.ver, package_name: WEB.pkg, user_id: driveState.userId || '', timestamp: String(ts), captcha_sign: webSign(ts) };
+    const j = await webReq('POST', WEB.user + '/v1/shield/captcha/init?client_id=' + WEB.cid,
+      { action, captcha_token: driveState.captcha, client_id: WEB.cid, device_id: driveDevice, meta, redirect_uri: '' });
+    if (j && j.captcha_token) { driveState.captcha = j.captcha_token; return ''; }
+    if (j && j.url) return 'PikPak 要求人机验证，这次被拦。换个节点或稍后再试';
+    return 'PikPak 没发验证令牌：' + errText(j);
+  }
+  async function webGet(url, action, auth) {
+    if (!driveState.captcha) { const e = await webCaptcha(action); if (e) return { err: e }; }
+    let j = await webReq('GET', url, null, auth);
+    if (j && j.error_code === 9) {
+      const e = await webCaptcha(action); if (e) return { err: e };
+      j = await webReq('GET', url, null, auth);
+    }
+    if (j && j.error_code === 10) return { err: 'PikPak 说操作太频繁，稍等一会儿再试' };
+    if (j && j.error_code) return { err: 'PikPak 拒绝了这次请求：' + errText(j), code: j.error_code };
+    return { j };
+  }
+  async function loadAccount(db) {
+    if (driveState.loaded) return;
+    driveState.loaded = true;
+    try {
+      const o = (await db.getObjectDefault('/pikpak', {})) || {};
+      driveState.username = str(o.username || ''); setDevice(driveState.username);
+      driveState.access = str(o.access_token || '');
+      driveState.refresh = str(o.refresh_token || '');
+      driveState.userId = str(o.user_id || '');
+    } catch (e) { warn('load account fail', e && e.message); }
+  }
+  async function saveTokens(db) {
+    try {
+      await db.push('/pikpak/access_token', driveState.access);
+      await db.push('/pikpak/refresh_token', driveState.refresh);
+      await db.push('/pikpak/user_id', driveState.userId);
+    } catch (e) { warn('save tokens fail', e && e.message); }
+  }
+  async function driveLogin(db, username, password) {
+    const ts = Date.now();
+    const meta = {};
+    if (/^\w+([-+.]\w+)*@\w+([-.]+\w+)*\.\w+([-.]+\w+)*$/.test(username)) meta.email = username;
+    else if (/^\+?\d{11,18}$/.test(username)) meta.phone_number = username;
+    else meta.username = username;
+    Object.assign(meta, { client_version: WEB.ver, package_name: WEB.pkg, user_id: '', timestamp: String(ts), captcha_sign: webSign(ts) });
+    const e = await webCaptcha('POST:/v1/auth/signin', meta);
+    if (e) return e;
+    const j = await webReq('POST', WEB.user + '/v1/auth/signin?client_id=' + WEB.cid,
+      { captcha_token: driveState.captcha, client_id: WEB.cid, client_secret: WEB.secret, username, password });
+    if (j && j.error_code) {
+      const raw = errText(j, [username, password]).toLowerCase();
+      let why;
+      if (/review|captcha|verify/.test(raw)) why = 'PikPak 要求人机验证或触发风控，换个节点/网络或稍后再试';
+      else if (/password|credential|invalid/.test(raw)) why = '账号或密码不对，去控制台 PikPak 页签重填';
+      else if (/not found|not exist/.test(raw)) why = '账号不存在，去控制台 PikPak 页签核对账号';
+      else why = 'PikPak 拒绝登录（error_code ' + j.error_code + '）';
+      log('drive login fail code=' + j.error_code);
+      return '登录失败：' + why;
+    }
+    driveState.access = str(j && j.access_token);
+    driveState.refresh = str(j && j.refresh_token);
+    driveState.userId = str((j && j.sub) || '');
+    driveState.username = username; setDevice(username);
+    if (!driveState.access) return '登录失败：PikPak 没回登录令牌';
+    await saveTokens(db);
+    driveState.cache = {};
+    log('drive login ok');
+    return '';
+  }
+  async function ensureDrive(db) {
+    await loadAccount(db);
+    if (driveState.access) return '';
+    let o = {};
+    try { o = (await db.getObjectDefault('/pikpak', {})) || {}; } catch (e) {}
+    if (!o.username || !o.password) return '还没登录：去控制台账号设置 PikPak 页签填账号密码';
+    return driveLogin(db, str(o.username), str(o.password));
+  }
+  async function refreshAccess(db) {
+    if (!driveState.refresh) { driveState.access = ''; return ensureDrive(db); }
+    const j = await webReq('POST', WEB.user + '/v1/auth/token?client_id=' + WEB.cid,
+      { client_id: WEB.cid, client_secret: WEB.secret, grant_type: 'refresh_token', refresh_token: driveState.refresh });
+    if (!j || j.error_code || !j.access_token) {
+      driveState.access = ''; driveState.refresh = '';
+      log('refresh token fail, relogin');
+      return ensureDrive(db);
+    }
+    driveState.access = str(j.access_token);
+    if (j.refresh_token) driveState.refresh = str(j.refresh_token);
+    if (j.sub) driveState.userId = str(j.sub);
+    await saveTokens(db);
+    log('access refreshed');
+    return '';
+  }
+  async function listDrive(db, parentId) {
+    const err = await ensureDrive(db);
+    if (err) return { err };
+    const cacheKey = 'drive|' + parentId;
+    const hit = driveState.cache[cacheKey];
+    if (hit) return { entries: hit.entries };
+    const entries = [];
+    let pageToken = '';
+    for (let i = 0; i < 10; i++) {
+      const q = 'parent_id=' + encodeURIComponent(parentId) + '&thumbnail_size=SIZE_LARGE&with_audit=true&limit=100&filters=' +
+        encodeURIComponent('{"phase":{"eq":"PHASE_TYPE_COMPLETE"},"trashed":{"eq":false}}') + '&page_token=' + encodeURIComponent(pageToken);
+      const r = await webGet(WEB.api + '/drive/v1/files?' + q, 'GET:/drive/v1/files', true);
+      if (r.err) {
+        if ([4121, 4122, 16].includes(r.code) && i === 0) {
+          const e2 = await refreshAccess(db);
+          if (e2) return { err: e2 };
+          continue;
+        }
+        return { err: r.err };
+      }
+      entries.push.apply(entries, entriesOf(r.j && r.j.files));
+      pageToken = str(r.j && r.j.next_page_token);
+      if (!pageToken) break;
+    }
+    driveState.cache[cacheKey] = { at: Date.now(), entries };
+    log('drive list parent=' + (parentId ? 'dir' : 'root') + ' n=' + entries.length);
+    return { entries };
+  }
+  async function driveLink(db, fileId) {
+    const err = await ensureDrive(db);
+    if (err) return { err };
+    const r = await webGet(WEB.api + '/drive/v1/files/' + encodeURIComponent(fileId) + '?usage=FETCH', 'GET:/drive/v1/files', true);
+    if (r.err) return { err: r.err };
+    const link = pickLink(r.j);
+    log('drive link', link ? 'ok host=' + new URL(link).host : 'empty');
+    return link ? { link } : { err: '这个文件 PikPak 没给直链' };
+  }
+
+  // ---------- 分享解析：与完整版 py 同一网页客户端协议（.com） ----------
+  const shareClients = {};
+  function shareClient(shareId, passCode) {
+    const key = shareId + '|' + passCode;
+    if (shareClients[key]) return shareClients[key];
+    const c = { shareId, passCode, passToken: '', title: '', cache: {} };
+    shareClients[key] = c;
+    return c;
+  }
+  function shareStatusErr(j) {
+    const status = str(j && j.share_status);
+    const text = str(j && j.share_status_text);
+    if (!status || status === 'OK') return '';
+    const known = {
+      NOT_FOUND: '这个分享不存在或已被删除，检查链接是不是贴全了',
+      PASS_CODE_EMPTY: '这个分享要提取码：点站源铅笔，链接和提取码分开填（链接后面加 $$$提取码）',
+      PASS_CODE_ERROR: '提取码不对：点站源铅笔核对提取码再填',
+      EXPIRED: '这个分享已过期，让分享的人重新发一条', SHARE_EXPIRED: '这个分享已过期，让分享的人重新发一条',
+      DELETED: '这个分享已被删除', SHARE_DELETED: '这个分享已被删除',
+      FORBIDDEN: '这个分享被 PikPak 限制访问，免登录解析不了',
+      BANNED: '这个分享被 PikPak 限制访问，免登录解析不了',
+    };
+    if (known[status]) return known[status];
+    return 'PikPak 回了状态 ' + status + (text ? '（' + text + '）' : '') + '，这个分享现在解析不了';
+  }
+  async function openShare(c) {
+    if (!c.shareId) return { err: '还没填分享链接：点站源铅笔添加，或去搜索框直接粘贴分享链接' };
+    const q = 'share_id=' + encodeURIComponent(c.shareId) + '&pass_code=' + encodeURIComponent(c.passCode) + '&thumbnail_size=SIZE_LARGE&limit=100';
+    const r = await webGet(WEB.api + '/drive/v1/share?' + q, 'GET:/drive/v1/share', false);
+    if (r.err) return { err: r.err };
+    const e = shareStatusErr(r.j);
+    if (e) return { err: e };
+    if (r.j && r.j.pass_code_token) c.passToken = str(r.j.pass_code_token);
+    c.title = str(r.j && r.j.title) || 'PikPak 分享';
+    return { entries: entriesOf(r.j && r.j.files), title: c.title };
+  }
+  async function listShareDir(c, parentId) {
+    const cacheKey = 'dir|' + parentId;
+    const hit = c.cache[cacheKey];
+    if (hit) return { entries: hit.entries };
+    if (!c.passToken) { const o = await openShare(c); if (o.err) return o; }
+    const entries = [];
+    let pageToken = '';
+    for (let i = 0; i < 10; i++) {
+      const q = 'parent_id=' + encodeURIComponent(parentId) + '&share_id=' + encodeURIComponent(c.shareId) +
+        '&thumbnail_size=SIZE_LARGE&with_audit=true&limit=100&filters=' +
+        encodeURIComponent('{"phase":{"eq":"PHASE_TYPE_COMPLETE"},"trashed":{"eq":false}}') +
+        '&page_token=' + encodeURIComponent(pageToken) + '&pass_code_token=' + encodeURIComponent(c.passToken);
+      const r = await webGet(WEB.api + '/drive/v1/share/detail?' + q, 'GET:/drive/v1/share/detail', false);
+      if (r.err) return { err: r.err };
+      const e = shareStatusErr(r.j);
+      if (e) return { err: e };
+      if (r.j && r.j.pass_code_token) c.passToken = str(r.j.pass_code_token);
+      entries.push.apply(entries, entriesOf(r.j && r.j.files));
+      pageToken = str(r.j && r.j.next_page_token);
+      if (!pageToken) break;
+    }
+    c.cache[cacheKey] = { entries };
+    log('share list dir n=' + entries.length);
+    return { entries };
+  }
+  async function listShareRoot(c, parentId) {
+    if (parentId) return listShareDir(c, parentId);
+    const cacheKey = 'root|';
+    const hit = c.cache[cacheKey];
+    if (hit) return { entries: hit.entries, title: c.title, parentId: hit.parentId || '' };
+    const o = await openShare(c);
+    if (o.err) return o;
+    let entries = o.entries, expandedId = '';
+    // v120 恢复 v115（段 pikpak-v2）：根目录只有一个文件夹时直接展开其内容，
+    // home 推荐与 category 分享1 都出展开后的多卡；多文件/多文件夹原样。
+    if (entries.length === 1 && entries[0].kind === 'folder') {
+      const d = await listShareDir(c, entries[0].id);
+      if (!d.err) { entries = d.entries; expandedId = entries.length ? o.entries[0].id : ''; log('share root expand single folder n=' + entries.length); }
+    }
+    c.cache[cacheKey] = { entries, parentId: expandedId };
+    log('share root title=' + c.title + ' n=' + entries.length);
+    return { entries, title: c.title, parentId: expandedId };
+  }
+  async function shareLink(c, fileId, kind) {
+    if (!c.passToken) { const o = await openShare(c); if (o.err) return o; }
+    const q = 'share_id=' + encodeURIComponent(c.shareId) + '&file_id=' + encodeURIComponent(fileId) + '&pass_code_token=' + encodeURIComponent(c.passToken);
+    const r = await webGet(WEB.api + '/drive/v1/share/file_info?' + q, 'GET:/drive/v1/share/file_info', false);
+    if (r.err) return { err: r.err };
+    const link = pickLink(r.j && r.j.file_info);
+    log('share link', link ? 'ok host=' + new URL(link).host : 'empty');
+    if (link) return { link };
+    if (kind === 'audio') return { err: 'PikPak 免登录不给音频直链（只给视频），这首播不了；登录网盘里的音频可以播' };
+    if (kind === 'video') return { err: '这个视频 PikPak 没给直链（可能还在转码或被限制）' };
+    return { err: '这个文件拿不到直链，播不了' };
+  }
+  // ---------- 分享链接配置 ----------
+  async function getShareLinks(db) {
+    try {
+      const o = await db.getObjectDefault('/pikpak_shares', null);
+      if (o && Array.isArray(o.links)) return o.links.map(str).filter(Boolean);
+    } catch (e) { warn('get share links fail', e && e.message); }
+    return [DEFAULT_SHARE];
+  }
+  async function setShareLinks(db, links) {
+    const clean = [];
+    (links || []).forEach((l) => {
+      const s = str(l).trim();
+      if (s && parseShare(s).shareId && !clean.includes(s) && clean.length < 50) clean.push(s);
+    });
+    await db.push('/pikpak_shares/links', clean);
+    log('share links saved n=' + clean.length);
+    return clean;
+  }
+  async function clientForShareId(db, shareId) {
+    const links = await getShareLinks(db);
+    for (const l of links) {
+      const p = parseShare(l);
+      if (p.shareId === shareId) return shareClient(p.shareId, p.passCode);
+    }
+    return shareClient(shareId, '');
+  }
+
+  // ---------- 卡片/详情 ----------
+  function cards(scope, shareId, parentId, entries) {
+    return entries.map((e) => {
+      if (e.kind === 'folder') {
+        return {
+          vod_id: scope === 'drive' ? 'dir|' + e.id : 'dir|' + shareId + '|' + e.id,
+          vod_name: '📁 ' + e.name, vod_pic: e.thumb, vod_remarks: '文件夹', vod_tag: 'folder',
+        };
+      }
+      if (e.kind === 'video' || e.kind === 'audio') {
+        return {
+          vod_id: ['file', scope, shareId || '-', parentId || '-', e.id, e.kind].join('|'),
+          vod_name: e.name, vod_pic: e.thumb,
+          vod_remarks: (e.kind === 'audio' ? '音乐 · ' : '视频 · ') + sizeText(e.size), vod_tag: e.kind,
+        };
+      }
+      return { vod_id: 'other|' + encodeURIComponent(e.name), vod_name: e.name, vod_pic: e.thumb, vod_remarks: '文件 · ' + sizeText(e.size) };
+    });
+  }
+  function errCard(text) {
+    return [{ vod_id: 'error|' + encodeURIComponent(text), vod_name: '⚠ ' + text, vod_pic: '', vod_remarks: 'PikPak解析', vod_tag: 'file' }];
+  }
+  function page(list) { return { list, page: 1, pagecount: 1, limit: list.length, total: list.length }; }
+  async function detailFrom(scope, shareId, parentId, fileId, kind, entries) {
+    const siblings = entries.filter((e) => e.kind === kind);
+    const current = siblings.find((e) => e.id === fileId) || entries.find((e) => e.id === fileId);
+    if (!current) return { list: [{ vod_id: 'gone', vod_name: '文件不在了', vod_pic: '', vod_content: '这个文件可能已被删除或移动', vod_play_from: 'PikPak', vod_play_url: '' }] };
+    const ordered = siblings.slice().sort((a, b) => (a.id === fileId ? 0 : 1) - (b.id === fileId ? 0 : 1));
+    const eps = (ordered.length ? ordered : [current]).map((e) => {
+      const nm = e.name.replace(/[#$]/g, ' ');
+      const pid = scope === 'drive' ? 'play|drive|-|' + e.id + '|' + e.kind : 'play|share|' + shareId + '|' + e.id + '|' + e.kind;
+      return nm + '$' + pid;
+    });
+    return {
+      list: [{
+        vod_id: ['file', scope, shareId || '-', parentId || '-', fileId, kind].join('|'),
+        vod_name: kind === 'audio' ? current.name.replace(/\.[A-Za-z0-9]+$/, '') : current.name,
+        vod_pic: current.thumb,
+        type_name: kind === 'audio' ? '音乐' : '视频',
+        vod_remarks: (kind === 'audio' ? '音乐 · ' : '视频 · ') + sizeText(current.size),
+        vod_content: '来源：PikPak ' + (scope === 'drive' ? '网盘' : '分享') + '\n' + (kind === 'audio' ? '进音乐播放器后台续播' : '在线播放'),
+        vod_play_from: 'PikPak' + (kind === 'audio' ? '音乐' : ''),
+        vod_play_url: eps.join('#'),
+      }],
+    };
+  }
+
+  // ---------- 我的分享 / 添加入口（完整版 py _my_shares_items/_input_items 猫包形态） ----------
+  function maskSid(sid) { sid = str(sid); return sid.length <= 8 ? sid.slice(0, 2) + '…' : sid.slice(0, 4) + '…' + sid.slice(-4); }
+  function maskAccount(u) {
+    u = str(u);
+    if (u.includes('@')) { const p = u.split('@'); return (p[0].slice(0, 1) || '*') + '***@' + p.slice(1).join('@'); }
+    return u.length > 4 ? u.slice(0, 2) + '***' + u.slice(-2) : (u ? u.slice(0, 1) + '***' : '');
+  }
+  async function accountStatusText(db) {
+    await loadAccount(db);
+    let o = {};
+    try { o = (await db.getObjectDefault('/pikpak', {})) || {}; } catch (e) {}
+    if (o.username) return '👤 ' + (driveState.access ? '已登录' : '账号已保存') + '：' + maskAccount(o.username) + '（密码已保存、不显示；打开「我的网盘」自动登录）';
+    return '👤 还没登录网盘（可只用分享链接，或点下面登录）';
+  }
+  function infoCard(text) { return { vod_id: 'error|' + encodeURIComponent(text), vod_name: text, vod_pic: '', vod_remarks: 'PikPak解析', vod_tag: 'file' }; }
+  async function mySharesItems(db) {
+    const links = await getShareLinks(db);
+    const items = [infoCard('📌 已保存链接保存在本机这个源里（删源会一起清），共 ' + links.length + ' 条；点一条打开看文件')];
+    items.push(infoCard(await accountStatusText(db)));
+    if (!links.length) items.push(infoCard('还没保存分享链接：点站源铅笔添加，或去搜索框直接粘贴分享链接'));
+    links.forEach((l, i) => {
+      const p = parseShare(l);
+      const c = shareClients[p.shareId + '|' + p.passCode];
+      const label = (c && c.title && c.title !== 'PikPak 分享') ? c.title : '分享链接 /s/' + maskSid(p.shareId);
+      items.push({ vod_id: 'share|' + i, vod_name: '🔗 ' + label, vod_pic: '', vod_remarks: '点开看文件 · /s/' + maskSid(p.shareId) + ' · ' + (p.passCode ? '有提取码' : '无提取码'), vod_tag: 'folder' });
+      items.push({ vod_id: 'delshare|' + i, vod_name: '🗑 删除：' + label.slice(0, 18), vod_pic: '', vod_remarks: '删掉这条已保存链接 · /s/' + maskSid(p.shareId), vod_tag: 'folder' });
+    });
+    items.push({ vod_id: 'input|', vod_name: '🔗 添加分享链接', vod_pic: '', vod_remarks: '贴链接直接出列表 · 存进「我的分享」', vod_tag: 'folder' });
+    return items;
+  }
+  async function inputItems(db) {
+    const links = await getShareLinks(db);
+    const items = [
+      { vod_id: 'inputshare|', vod_name: '🔗 添加分享链接', vod_pic: '', vod_remarks: '贴链接直接出列表 · 存进「我的分享」', vod_tag: 'folder' },
+      { vod_id: 'inputlogin|', vod_name: '👤 登录/换账号网盘', vod_pic: '', vod_remarks: '账号密码分开填 · 只存本机', vod_tag: 'folder' },
+      infoCard(await accountStatusText(db)),
+    ];
+    if (links.length) items.push(infoCard('🔗 已保存 ' + links.length + ' 条分享链接，在「我的分享」里打开/删除'));
+    items.push(infoCard('也可以去搜索框直接粘贴分享链接，搜出来就是文件列表'));
+    return items;
+  }
+  async function rememberShare(db, raw) {
+    const links = await getShareLinks(db);
+    const p = parseShare(raw);
+    const rest = links.filter((l) => { const q = parseShare(l); return !(q.shareId === p.shareId && q.parentId === p.parentId); });
+    return setShareLinks(db, [str(raw).trim()].concat(rest));
+  }
+
+  // ---------- 通用详情/播放/搜索（两站源共用，完整版 py detail/player/search） ----------
+  async function detailHandler(db, vid) {
+    const p = vid.split('|');
+    if (p[0] === 'error' || p[0] === 'other') {
+      const text = decodeURIComponent(p[1] || '');
+      return { list: [{ vod_id: vid, vod_name: text, vod_pic: '', vod_content: text, vod_play_from: 'PikPak解析', vod_play_url: '' }] };
+    }
+    if (p[0] === 'inputshare') return { list: [{ vod_id: vid, vod_name: '添加分享链接', vod_pic: '', vod_content: '去搜索框直接粘贴分享链接（带提取码一起贴），搜出来就是文件列表并存进「我的分享」；也可以点站源铅笔增删多条链接。', vod_play_from: 'PikPak解析', vod_play_url: '' }] };
+    if (p[0] === 'inputlogin') return { list: [{ vod_id: vid, vod_name: '登录/换账号网盘', vod_pic: '', vod_content: '去控制台账号设置 PikPak 页签填账号密码保存，打开「我的网盘」自动登录。', vod_play_from: 'PikPak解析', vod_play_url: '' }] };
+    if (p.length !== 6 || p[0] !== 'file') return { list: [{ vod_id: vid, vod_name: 'PikPak解析', vod_pic: '', vod_content: '条目认不出，返回列表重新打开', vod_play_from: 'PikPak解析', vod_play_url: '' }] };
+    const scope = p[1], shareId = p[2], parentId = p[3] === '-' ? '' : p[3];
+    let r;
+    if (scope === 'drive') r = await listDrive(db, parentId);
+    else { const c = await clientForShareId(db, shareId); r = parentId ? await listShareDir(c, parentId) : await listShareRoot(c, ''); }
+    if (r.err) return { list: [{ vod_id: vid, vod_name: '⚠ ' + r.err, vod_pic: '', vod_content: r.err, vod_play_from: 'PikPak解析', vod_play_url: '' }] };
+    return detailFrom(scope, scope === 'drive' ? '' : shareId, parentId, p[4], p[5], r.entries);
+  }
+  async function playHandler(db, rawId) {
+    const pid = str(rawId).split('$').pop();
+    const p = pid.split('|');
+    if (p.length !== 5 || p[0] !== 'play') return { parse: 0, playUrl: '', url: '', header: {} };
+    let r;
+    if (p[1] === 'drive') r = await driveLink(db, p[3]);
+    else { const c = await clientForShareId(db, p[2]); r = await shareLink(c, p[3], p[4]); }
+    if (!r.link) { log('play fail', p[1], r.err); return { parse: 0, playUrl: '', url: '', header: {}, msg: r.err }; }
+    return { parse: 0, playUrl: '', url: r.link, header: { 'User-Agent': WEB.ua, Referer: 'https://mypikpak.com/' } };
+  }
+  async function searchHandler(db, key, ownScope) {
+    const raw = str(key).trim();
+    if (!raw) return page([]);
+    if (raw.includes('/s/') && parseShare(raw).shareId) {
+      await rememberShare(db, raw);
+      const p = parseShare(raw);
+      const r = await listShareRoot(shareClient(p.shareId, p.passCode), p.parentId);
+      log('search paste share', r.err ? 'err' : 'n=' + r.entries.length);
+      return page(r.err ? errCard(r.err) : cards('share', p.shareId, r.parentId || p.parentId, r.entries));
+    }
+    const needle = raw.toLowerCase();
+    const items = [];
+    const scopes = ownScope === 'drive' ? ['drive', 'share'] : ['share', 'drive'];
+    for (const scope of scopes) {
+      let r, parentId = '';
+      if (scope === 'drive') { await loadAccount(db); if (!driveState.username) continue; r = await listDrive(db, ''); }
+      else {
+        const links = await getShareLinks(db);
+        if (!links.length) continue;
+        const p = parseShare(links[0]); parentId = p.parentId;
+        r = await listShareRoot(shareClient(p.shareId, p.passCode), p.parentId);
+        if (!r.err) items.push.apply(items, cards('share', p.shareId, r.parentId || parentId, r.entries.filter((e) => e.name.toLowerCase().includes(needle))));
+        continue;
+      }
+      if (!r.err) items.push.apply(items, cards('drive', '', '', r.entries.filter((e) => e.name.toLowerCase().includes(needle))));
+    }
+    log('search keyword n=' + items.length);
+    return page(items);
+  }
+  async function categoryCommon(db, tid) {
+    if (tid.startsWith('myshares')) return page(await mySharesItems(db));
+    if (tid.startsWith('input')) return page(await inputItems(db));
+    if (tid.startsWith('delshare|')) {
+      const idx = Number(tid.split('|')[1]) || 0;
+      const links = await getShareLinks(db);
+      const p = parseShare(links[idx] || '');
+      return page([
+        infoCard('确认删除这条已保存链接？\n/s/' + maskSid(p.shareId)),
+        { vod_id: 'delyes|' + idx, vod_name: '✅ 确认删除', vod_pic: '', vod_remarks: '只删本机保存，不影响分享本身', vod_tag: 'folder' },
+        { vod_id: 'myshares|', vod_name: '↩ 不删了，返回我的分享', vod_pic: '', vod_remarks: '', vod_tag: 'folder' },
+      ]);
+    }
+    if (tid.startsWith('delyes|')) {
+      const idx = Number(tid.split('|')[1]) || 0;
+      const links = await getShareLinks(db);
+      links.splice(idx, 1);
+      await setShareLinks(db, links);
+      log('share deleted idx=' + idx + ' left=' + links.length);
+      return page(await mySharesItems(db));
+    }
+    return null;
+  }
+
+  // ---------- 站源：自己网盘 ----------
+  const driveSpider = {
+    meta: { key: 'pikpak', name: 'Cd PikPak', type: 3, searchable: 1, quickSearch: 0, filterable: 0 },
+    api: async function (fastify) {
+      fastify.post('/init', async function () { return {}; });
+      fastify.post('/home', async function (req) {
+        // v119 主页照 v115（段 pikpak-v2）：class=[{root,我的网盘}]、filters:{}、
+        // list=根目录卡片（壳子「推荐」区来源，v116 list 空真机闪退，故必须带 list）。
+        const r = await listDrive(req.server.db, '');
+        log('drive home', r.err ? 'err' : 'n=' + r.entries.length);
+        return { class: [{ type_id: 'root', type_name: '我的网盘' }], filters: {}, list: r.err ? errCard(r.err) : cards('drive', '', '', r.entries) };
+      });
+      fastify.post('/category', async function (req) {
+        const tid = str(req.body && req.body.id || 'root');
+        const common = await categoryCommon(req.server.db, tid);
+        if (common) return common;
+        if (tid.startsWith('share|') || tid.startsWith('dir|share|')) {
+          const shareCat = await shareCategory(req.server.db, tid);
+          if (shareCat) return shareCat;
+        }
+        const parentId = tid.startsWith('dir|') ? tid.slice(4) : '';
+        const r = await listDrive(req.server.db, parentId);
+        log('drive category', tid === 'root' ? 'root' : 'dir', r.err ? 'err' : 'n=' + r.entries.length);
+        return page(r.err ? errCard(r.err) : (r.entries.length ? cards('drive', '', parentId, r.entries) : errCard('这个文件夹是空的')));
+      });
+      fastify.post('/detail', async function (req) {
+        const vid = str(Array.isArray(req.body && req.body.id) ? req.body.id[0] : (req.body && req.body.id));
+        return detailHandler(req.server.db, vid);
+      });
+      fastify.post('/play', async function (req) { return playHandler(req.server.db, req.body && req.body.id); });
+      fastify.post('/search', async function (req) { return searchHandler(req.server.db, req.body && (req.body.wd || req.body.key || req.body.keyword), 'drive'); });
+    },
+  };
+
+  // ---------- 站源：分享（多链接） ----------
+  async function shareCategory(db, tid) {
+    const links = await getShareLinks(db);
+    if (tid.startsWith('dir|')) {
+      const p = tid.split('|');
+      const c = await clientForShareId(db, p[1]);
+      const r = await listShareDir(c, p[2] || '');
+      log('share category dir', r.err ? 'err' : 'n=' + r.entries.length);
+      return page(r.err ? errCard(r.err) : (r.entries.length ? cards('share', p[1], p[2] || '', r.entries) : errCard('这个文件夹是空的')));
+    }
+    const idx = Math.max(0, Number(tid.split('|')[1]) || 0);
+    if (!links[idx]) return page(errCard('还没填分享链接：点站源铅笔添加，或去搜索框直接粘贴分享链接'));
+    const p = parseShare(links[idx]);
+    const r = await listShareRoot(shareClient(p.shareId, p.passCode), p.parentId);
+    log('share category link#' + idx, r.err ? 'err' : 'n=' + r.entries.length);
+    return page(r.err ? errCard(r.err) : (r.entries.length ? cards('share', p.shareId, r.parentId || p.parentId, r.entries) : errCard('这个分享是空的')));
+  }
+  const shareSpider = {
+    meta: { key: 'pikpakshare', name: 'Cd pikpak分享', type: 3, searchable: 1, quickSearch: 0, filterable: 0 },
+    api: async function (fastify) {
+      fastify.post('/init', async function () { return {}; });
+      fastify.post('/home', async function (req) {
+        // v119 主页照 v115（段 pikpak-v2）：class=分享1/分享2…（type_id share|i）、filters:{}、
+        // list=第一条分享根目录卡片（「推荐」区，v116 list 空闪退故带 list）；
+        // 我的分享保存删除/添加入口保留在 categoryCommon/搜索/铅笔，不占主页分区。
+        // 取链/登录/协议算法与 v117 完整版对齐不变。
+        const links = await getShareLinks(req.server.db);
+        const classes = links.map((l, i) => ({ type_id: 'share|' + i, type_name: '分享' + (i + 1) }));
+        log('share home links=' + links.length);
+        if (!links.length) return { class: [{ type_id: 'share|0', type_name: '分享' }], filters: {}, list: errCard('还没填分享链接：点站源铅笔添加') };
+        const p = parseShare(links[0]);
+        const r = await listShareRoot(shareClient(p.shareId, p.passCode), p.parentId);
+        return { class: classes, filters: {}, list: r.err ? errCard(r.err) : cards('share', p.shareId, r.parentId || p.parentId, r.entries) };
+      });
+      fastify.post('/category', async function (req) {
+        const tid = str(req.body && req.body.id || 'root');
+        const common = await categoryCommon(req.server.db, tid);
+        if (common) return common;
+        return shareCategory(req.server.db, tid);
+      });
+      fastify.post('/detail', async function (req) {
+        const vid = str(Array.isArray(req.body && req.body.id) ? req.body.id[0] : (req.body && req.body.id));
+        return detailHandler(req.server.db, vid);
+      });
+      fastify.post('/play', async function (req) { return playHandler(req.server.db, req.body && req.body.id); });
+      fastify.post('/search', async function (req) { return searchHandler(req.server.db, req.body && (req.body.wd || req.body.key || req.body.keyword), 'share'); });
+    },
+  };
+  // ---------- 默认隐藏：预置 /sites/list enable:false（控制台可手动开启） ----------
+  let seeded = false;
+  async function seedSites(db) {
+    if (!db || seeded) return 'skip';
+    seeded = true;
+    try {
+      const o = await db.getObjectDefault('/sites', {});
+      const list = o && Array.isArray(o.list) ? o.list : [];
+      if (list.some((s) => s && s.key === 'nodejs_pikpakshare')) { log('sites seed: already present'); return 'present'; }
+      list.push({ key: 'nodejs_pikpakshare', name: 'Cd pikpak分享', type: 3, enable: false });
+      await db.push('/sites/list', list);
+      log('sites seed: pikpakshare default disabled, list n=' + list.length);
+      return 'seeded';
+    } catch (e) { warn('sites seed fail', e && e.message); return 'fail'; }
+  }
+
+  // 注册：重赋值 $Br，Promise resolve 后 push 两个站源
+  const origBr = $Br;
+  $Br = function () {
+    const ctx = arguments[0] || {};
+    if (ctx.db) seedSites(ctx.db);
+    let r;
+    try { r = origBr.apply(null, arguments); } catch (e) { warn('register call fail', e && e.message); throw e; }
+    const add = function (list) {
+      try {
+        if (Array.isArray(list)) {
+          [driveSpider, shareSpider].forEach((sp) => {
+            if (!list.some((s) => s && s.meta && s.meta.key === sp.meta.key)) list.push(sp);
+          });
+          log('registered pikpak + pikpakshare, n=' + list.length);
+        }
+      } catch (e) { warn('register push fail', e && e.message); }
+      return list;
+    };
+    if (r && typeof r.then === 'function') return r.then(add);
+    return add(r);
+  };
+
+  // ---------- 后端路由：借 wlt 插件 ----------
+  try {
+    if (typeof wlt === 'function') {
+      const _wlt = wlt;
+      wlt = async function (t) {
+        await _wlt(t);
+        t.get('/pikpak-account', async function (e, r) {
+          await loadAccount(e.server.db);
+          let o = {};
+          try { o = (await e.server.db.getObjectDefault('/pikpak', {})) || {}; } catch (_) {}
+          r.send({ code: 0, data: { username: str(o.username || ''), hasPassword: !!o.password, loggedIn: !!driveState.access } });
+        });
+        t.put('/pikpak-account', async function (e, r) {
+          const username = str(e.body && e.body.username).trim();
+          let password = str(e.body && e.body.password);
+          if (!password) { try { const o = (await e.server.db.getObjectDefault('/pikpak', {})) || {}; if (str(o.username || '') === username) password = str(o.password || ''); } catch (_) {} }
+          if (!username || !password) return r.send({ code: -1, message: '账号和密码都要填' });
+          try {
+            await e.server.db.push('/pikpak/username', username);
+            await e.server.db.push('/pikpak/password', password);
+          } catch (_) {}
+          if (username !== driveState.username) { driveState.access = ''; driveState.refresh = ''; driveState.cache = {}; }
+          driveState.username = username;
+          const err = await driveLogin(e.server.db, username, password);
+          log('account saved+login (masked)', err ? 'fail' : 'ok');
+          if (err) return r.send({ code: -1, message: err });
+          r.send({ code: 0, data: { username, hasPassword: true, loggedIn: true } });
+        });
+        t.post('/pikpak-login', async function (e, r) {
+          let o = {};
+          try { o = (await e.server.db.getObjectDefault('/pikpak', {})) || {}; } catch (_) {}
+          const username = str((e.body && e.body.username) || o.username || '').trim();
+          const password = str((e.body && e.body.password) || o.password || '');
+          if (!username || !password) return r.send({ code: -1, message: '账号和密码都要填' });
+          try {
+            await e.server.db.push('/pikpak/username', username);
+            await e.server.db.push('/pikpak/password', password);
+          } catch (_) {}
+          const err = await driveLogin(e.server.db, username, password);
+          if (err) return r.send({ code: -1, message: err });
+          r.send({ code: 0, data: { username, loggedIn: true } });
+        });
+        t.delete('/pikpak-account', async function (e, r) {
+          try {
+            await e.server.db.push('/pikpak/username', '');
+            await e.server.db.push('/pikpak/password', '');
+            await e.server.db.push('/pikpak/access_token', '');
+            await e.server.db.push('/pikpak/refresh_token', '');
+            await e.server.db.push('/pikpak/user_id', '');
+          } catch (_) {}
+          driveState.access = ''; driveState.refresh = ''; driveState.username = ''; driveState.cache = {};
+          log('account cleared');
+          r.send({ code: 0, data: { username: '', hasPassword: false, loggedIn: false } });
+        });
+        t.get('/pikpak-share-config', async function (e, r) {
+          const links = await getShareLinks(e.server.db);
+          r.send({ code: 0, data: { links } });
+        });
+        t.put('/pikpak-share-config', async function (e, r) {
+          const links = await setShareLinks(e.server.db, (e.body && e.body.links) || []);
+          r.send({ code: 0, data: { links } });
+        });
+        log('backend routes mounted on wlt');
+      };
+    } else warn('wlt not found, backend routes not mounted');
+  } catch (e) { warn('mount backend fail', e && e.message); }
+
+  // ---------- 前端：PikPak 页签 + 铅笔多链接编辑器 ----------
+  try {
+    let wb = globalThis.websiteBundle;
+    if (typeof wb === 'string' && wb.indexOf('DshPikpakShareEditor') < 0) {
+      const editorComp = [
+        "function DshPikpakShareEditor({visible,onCancel,onSave,onDelete,siteKey,siteName}){",
+        "const React=n.default,h=React.createElement;const [form]=s.Form.useForm();const [busy,setBusy]=n.useState(false);",
+        "async function load(){setBusy(true);try{const cfg=await P.get('/guangyapan/pikpak-share-config');form.setFieldsValue({name:siteName||'Cd pikpak分享',links:(cfg.links&&cfg.links.length)?cfg.links:['']})}catch(e){s.message.error('读取配置失败：'+(e.message||''))}finally{setBusy(false)}}",
+        "n.useEffect(()=>{if(visible)load()},[visible,siteKey]);",
+        "async function save(values){setBusy(true);try{const links=(values.links||[]).map(x=>String(x||'').trim()).filter(Boolean);await P.put('/guangyapan/pikpak-share-config',{links});s.message.success('已保存');onSave(values.name,{reload:true});onCancel()}catch(e){s.message.error(e.message||'保存失败')}finally{setBusy(false)}}",
+        "return h(s.Modal,{title:'编辑 '+(siteName||'Cd pikpak分享'),open:visible,onCancel,footer:null,width:'90%',destroyOnClose:true,className:'ios-modal domain-edit-modal'},",
+        "h(s.Spin,{spinning:busy},h(s.Form,{form,layout:'vertical',onFinish:save},",
+        "h(s.Form.Item,{label:'站源名称',name:'name',rules:[{required:true}]},h(s.Input)),",
+        "h(s.Alert,{type:'info',showIcon:true,message:'每条分享链接在站源里是一个分类；带提取码的链接后面加 $$$提取码',style:{marginBottom:20}}),",
+        "h(s.Form.List,{name:'links'},(fields,{add,remove})=>h(React.Fragment,null,",
+        "...fields.map((field,i)=>h('div',{key:field.key,style:{display:'flex',gap:8,alignItems:'start'}},h(s.Form.Item,{...field,label:i===0?'分享链接':undefined,style:{flex:1},rules:[{required:true,message:'请输入分享链接'}]},h(s.Input,{placeholder:'https://mypikpak.com/s/...'})),h(s.Button,{onClick:()=>remove(field.name),style:{marginTop:i===0?30:0}},'－'))),h(s.Button,{onClick:()=>add(''),block:true,style:{marginBottom:20}},'＋ 添加链接'))),",
+        "h('div',{style:{display:'flex',gap:12,marginTop:20}},h(s.Button,{type:'primary',htmlType:'submit',loading:busy},'保存'),h(s.Button,{onClick:onCancel},'取消')))));",
+        "}",
+      ].join('\n');
+      const tabAnchor = '{key:"emby",label:"emby",content:n.default.createElement(DshEmbySettings,null)}]';
+      const tabNew = '{key:"emby",label:"emby",content:n.default.createElement(DshEmbySettings,null)},{key:"pikpak",label:"PikPak",content:n.default.createElement(Uc,{api:"/guangyapan/pikpak-account"})}]';
+      const cuAnchor = "function cu(props){return props.siteKey==='nodejs_guanying'?n.default.createElement(DshGuanyingEditor,props):n.default.createElement(DshLegacySiteEditor,props)}";
+      const cuNew = editorComp + "\nfunction cu(props){return props.siteKey==='nodejs_guanying'?n.default.createElement(DshGuanyingEditor,props):props.siteKey==='nodejs_pikpakshare'?n.default.createElement(DshPikpakShareEditor,props):n.default.createElement(DshLegacySiteEditor,props)}";
+      const counts = {
+        tab: wb.split(tabAnchor).length - 1,
+        cu: wb.split(cuAnchor).length - 1,
+      };
+      log('website anchors', counts);
+      if (counts.tab === 1 && counts.cu === 1) {
+        wb = wb.replace(tabAnchor, tabNew);
+        wb = wb.replace(cuAnchor, cuNew);
+        globalThis.websiteBundle = wb;
+        log('website patch applied: PikPak tab + share editor');
+      } else warn('website anchors not unique, patch skipped');
+    }
+  } catch (e) { warn('website patch fail', e && e.message); }
+
+  globalThis.__PIKPAK_TEST = {
+    SEG, driveSpider, shareSpider, parseShare, getShareLinks, setShareLinks, seedSites,
+    driveLogin, listDrive, driveLink, shareClient, listShareRoot, listShareDir, shareLink,
+    resetSeed() { seeded = false; },
+    brList: async function (ctx) { const l = await $Br(ctx); return (l || []).map(function (s) { return s && s.meta ? s.meta.key : null; }); },
+  };
+  log('loaded', SEG);
+})();
+// ===== end pikpak-v7 =====
+// ===== singbox-v27 (appended segment) =====
+// v27 启动页加「二进制重载」按钮（Kimura：二进制加载失败可以重载）：清缓存二进制→云端重下载 md5 校验→重启内核，运行/失败状态都能点，日志记 reload 全过程。
+// v25 设置从站点代理列表移除（恢复 v148 排除 baseset/webpage）+ PikPak 登录走代理（Kimura：pikpak登录要代理怎么办）：站点代理 pikpak 开关开时，控制台 PikPak 登录/保存验证（user.mypikpak.com /v1/auth/*、/v1/shield/captcha/*，经 global fetch）也走 sing-box mixed 代理，不受当前站源上下文限制；开关关直连不变。日志记 pikpak login via proxy/direct host=。
+// v23 修 Clash YAML 折行断解析（真实 ssrsub clash.yaml 436 节点只解析 28：User-Agent 折行续行 indent 更深使 parseBlock 提前返回）+ include-all/filter 组展开 + anytls/hysteria 类型。
+// v18 修 check 门控执行路径：与启动一致走内部 exec 目录副本+linker，权限类错误重探目录重试、仍失败不拦截写盘（真机 v142 订阅已解析但 check 跑外部存储二进制 Permission denied 被误判配置错误清盘）。
+// v17 按开源重写订阅下载+解析+配置生成（Kimura：去看 Git sing-box 开源才来重写）。参考：SagerNet/sing-box 官方文档（mixed inbound、experimental.clash_api、selector/urltest、1.12 DNS server type 新格式、route.default_domain_resolver、cache_file）；Toperlock/sing-box-subscribe（模板化 config：节点填入模板、selector/urltest 分组、clash_mode）；NekoBoxForAndroid/SFA 远程订阅（UA sing-box、原文下载后本地解析）；go.zip ConfigBuilder（直通+最小注入+sing-box check 门控、UA sing-box/1.0）。改：①下载顺序照开源客户端——原地址 UA sing-box/1.0 先行，其次 clash.meta/Clash/Mozilla/无UA，target=singbox 补参降为后备，DoH 直连最后；②配置生成统一模板 buildTemplateConfig（dns-remote https 8.8.8.8 detour 选择器 + dns-local local、final、prefer_ipv4、route.final=选择器、default_domain_resolver=dns-local、selector/urltest interrupt_exist_connections、clash_api default_mode=Rule（store_selected 1.8 已弃用不写，选中持久化靠 cache_file、更新时清 cache））；③订阅更新写盘前 sing-box check 门控（有二进制时），check 失败自动兼容降级（去 domain_resolver/interrupt/store_selected 等新字段）再 check，仍失败才报错不写坏配置；④节点链接补 ss 明文 userinfo、hy2 mport/salamander、tuic alpn 默认 h3、vless encryption 忽略。UI/保活/站点代理/面板不变。
+// v16 DoH 直连逐 IP 验证（v140 真机 DoH 直连仍 nginx len=613；VM 实测 104.21.60.54+SNI sub.lubao88.dpdns.org 拉订阅 200/481785 字节，SNI/Host 代码无误）：真 bug 是首个 IP 回 200 nginx 页就直接返回、不试其余 IP。改：DoH 四端点解析结果取并集、逐 IP 直连且响应须能解析才接受（nginx/HTML 页继续试下一 IP）、ALPN 显式 http/1.1、错误框带解析 IP 列表。
+// v15 不留旧配置（Kimura：不要留旧的 1 节点配置）：订阅链接变更保存立即清旧 config/cache/节点信息（未更新·0 节点）；更新失败清旧配置不回退；启动无有效配置（configSubUrl 与当前链接不一致/缺失，含旧版无标记的存量配置，加载时即清）明确提示先更新订阅；有当前链接的有效配置时启动/保活不重拉，不因临时断网清掉。
+// v14 订阅 DoH 兜底（v138 真机 5 UA 全拿到 nginx 欢迎页 len=613，手机 DNS 把订阅域名解析到错误服务器；VM 同地址正常）：常规 fetch 全失败/解析不出时，用 DoH 解析真实 IP 再 https 直连 IP+SNI/Host 拉订阅。DoH 端点照 go.zip 模板 DNS（https 223.5.5.5 local / 8.8.8.8 remote）并加 Cloudflare 1.1.1.1，全部 IP 直连+servername 校验，绕开本地 DNS。
+// v13 订阅容错（v137 真机仍报认不出，台架与真机 fetch 形态不同）：fetch 依次试多 UA（sing-box/1.0、Clash、Mozilla/5.0、无 UA）任一能解析就用，target=singbox 补参保留不依赖；buildConfigFromRaw 去 BOM、JSON/YAML/base64/明文全试，base64 不设严格正则门控（提取连续串试解码），明文链接 anywhere 提取不要求行首；每次尝试日志记 UA/HTTP 状态/长度/前100字符。
+// SingBox 服务 v20 面板对齐 go.zip（zashboard 优先+内置 keyed DOM）+ v12 base64/明文节点链接订阅+edgetunnel /sub?token= 自动补 target=singbox（基线 v132/v7）+ v7 路由默认走节点（route.final/selector default 绝不 DIRECT、cache 旧选择清除、面板自动切节点、mixed 无账号密码）+ v6（2026-12-13 tab 滑动轨道+打开面板入 tab，基线 v120）：tab 顺序 SingBox启动/订阅管理/打开面板/设置/站点代理，tab 栏横向滑动默认露前四个、第五个向右滑出；打开面板 tab 点击同 v5 打开面板。含 v5 面板：启动页「打开面板」优先 zashboard（照 go.zip ZashboardManager：dist.zip 镜像下载解压到执行目录 ui/，config clash_api.external_ui 指向它，面板 127.0.0.1:19257/ui）；下载失败/内核未启动回退内置简易面板 1998/panel（照 IPTV UI，经 clash_api 列节点组/当前节点、测速、点选切换、流量/连接数）。含 v4 保活（detached+watchdog+手动停止持久化）。
+// 机制全部照本包已有做法：
+//  - 入口：与 IPTV 服务同款 baseset 首页卡片（/category 插入卡片、/detail 经
+//    messageToDart openInternalWebview 打开管理页），卡片插在 IPTV服务卡片后面
+//    （弹幕服务卡片在原包 baseset 列表里，IPTV 段已插到其后，本段再跟其后）。
+//  - 管理服务：独立端口 1998（避开弹幕 9999 / IPTV 1999 / 网页入口 1344·7777·8888），
+//    UI 照 IPTV 管理台 admin.html 原样（--ui-* 变量、header-shell、brand、tabs 胶囊、
+//    appearance-toggle 主题切换、restart-btn 重启服务），只换左上电视图标为 VPN、
+//    tab 名改为 SingBox启动 / 订阅管理 / 打开面板 / 设置 / 站点代理（滑动轨道默认露四）。
+//  - 内核：参考 go.zip go/singbox/*.java —— mixed 127.0.0.1:1080、clash_api
+//    127.0.0.1:19257、删 tun、二进制下载后经 Android linker exec、sing-box check
+//    校验、端口就绪检测。订阅支持 sing-box JSON 直通+最小注入与 Clash YAML 转换
+//    （ss/vmess/vless/trojan/hysteria2/tuic 常见节点 -> outbound + selector）。
+//  - 站点代理：显示除设置外所有影视站源（$Br 注册表动态取，排除 baseset/webpage），
+//    开关默认全关存 db /singbox_setting.sites[key]。wrap 每站源 api 处理函数，
+//    AsyncLocalStorage 标记当前站源；开关开时其 global fetch 经 127.0.0.1:1080
+//    CONNECT 隧道（失败回退直连），/play 直链改写到本服务 /forward 转发；
+//    关则完全原样。旧 PikPak 单开关迁移为 pikpak+pikpakshare 双开。
+// 保活：内核 detached 独立进程组+stdio 落 kernel.log+unref，pid 持久化 db；watchdog 每 15s 探测 mixed 端口，
+// 未监听且非手动停止则退避自动拉起；autoStart 默认开。段内无 stop 钩子，包 stop/重启不杀内核，只有用户点停止才杀。
+// 日志前缀 [singbox]，订阅链接脱敏（只记 host）。回滚：删本段即恢复 v120。
+;(() => {
+  'use strict';
+  if (globalThis.__SINGBOX_V5) return;
+  globalThis.__SINGBOX_V5 = true;
+  const SEG = 'singbox-v27';
+  const http = require('node:http');
+  const https = require('node:https');
+  const net = require('node:net');
+  const tls = require('node:tls');
+  const fs = require('node:fs');
+  const pathM = require('node:path');
+  const zlib = require('node:zlib');
+  const crypto = require('node:crypto');
+  const osM = require('node:os');
+  const { spawn } = require('node:child_process');
+  const { AsyncLocalStorage } = require('node:async_hooks');
+  const siteCtx = new AsyncLocalStorage();
+
+  const logs = [];
+  function log(...a) {
+    const line = '[singbox] ' + new Date().toISOString() + ' ' + a.map(x => typeof x === 'string' ? x : (() => { try { return JSON.stringify(x); } catch (e) { return String(x); } })()).join(' ');
+    logs.push(line); if (logs.length > 400) logs.shift();
+    try { console.log(line); } catch (e) {}
+  }
+  const str = v => (v == null ? '' : String(v));
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  function maskUrl(u) { try { const x = new URL(u); return x.protocol + '//' + x.host + '/***'; } catch (e) { return '***'; } }
+
+  // ---------- 设置（db /singbox_setting，文件兜底） ----------
+  const DEFAULTS = { subUrl: '', autoStart: true, manualStop: false, desiredRunning: false, kernelPid: 0, autoStartV4: false, adminPort: 1998, mixedPort: 1080, clashPort: 19257, sites: {}, binVersion: '', subUpdatedAt: 0, subNodeCount: 0, subKind: '', configSubUrl: '', execDir: '' };
+  let settings = JSON.parse(JSON.stringify(DEFAULTS));
+  let dbRef = null;
+  function dataDir() {
+    const base = process.env.SINGBOX_DATA_DIR || process.env.NODE_PATH || process.cwd();
+    const d = pathM.join(base, 'singbox');
+    try { fs.mkdirSync(d, { recursive: true }); } catch (e) {}
+    return d;
+  }
+  function stateFile() { return pathM.join(dataDir(), 'singbox-state.json'); }
+  // ---------- 可执行目录探测（真机：/storage/emulated/0/.../singbox noexec，linker 映射 Permission denied） ----------
+  let execDirResolved = '', execProbeResults = [], execDirError = '';
+  function isExternalPath(d) { return /^\/(storage|sdcard|mnt\/sdcard)\//.test(str(d)); }
+  function execCandidates() {
+    if (TEST.candidateDirs && TEST.candidateDirs.length) return TEST.candidateDirs.slice();
+    const bases = [];
+    const push = v => { if (v && typeof v === 'string') bases.push(v); };
+    push(process.env.SINGBOX_EXEC_DIR);
+    push(process.env.HOME);
+    try { push(osM.homedir()); } catch (e) {}
+    try { push(process.cwd()); } catch (e) {}
+    try { if (typeof __dirname === 'string') push(__dirname); } catch (e) {}
+    // 从旧数据目录反推包名：.../Android/data/<pkg>/files/... -> 内部 files 目录
+    const legacy = dataDir();
+    const m = legacy.match(/\/Android\/data\/([^/]+)\//);
+    if (m) { push('/data/data/' + m[1] + '/files'); push('/data/user/0/' + m[1] + '/files'); }
+    for (const pkg of ['com.arcane.android', 'com.koreplay.android', 'com.koreplay.app', 'com.koreplay']) {
+      push('/data/data/' + pkg + '/files'); push('/data/user/0/' + pkg + '/files');
+    }
+    const seen = new Set(), out = [];
+    for (const b of bases) {
+      const d = pathM.basename(b) === 'singbox' ? b : pathM.join(b, 'singbox');
+      if (!seen.has(d)) { seen.add(d); out.push(d); }
+    }
+    return out;
+  }
+  function runExecProbe(binFile, cwdDir) {
+    return new Promise(resolve => {
+      const probe = probeSpawn();
+      if (!probe.ok) return resolve({ ok: false, detail: probe.detail });
+      if (TEST.simulateNoexec && TEST.simulateNoexec.some(d => binFile.startsWith(d))) {
+        return resolve({ ok: false, detail: "couldn't map \"" + binFile + '\" segment 3: Permission denied (simulated noexec)' });
+      }
+      const linker = TEST.binOverride ? '' : linkerPath();
+      const cmd = linker || binFile;
+      const argv = linker ? [binFile, 'version'] : ['version'];
+      let out = '', done = false, p;
+      try { p = spawnFn(cmd, argv, { cwd: cwdDir }); } catch (e) { return resolve({ ok: false, detail: e.message }); }
+      const t = setTimeout(() => { if (!done) { done = true; try { p.kill('SIGKILL'); } catch (e) {} resolve({ ok: false, detail: 'version 探测超时 ' + out.slice(-200) }); } }, 10000);
+      if (p.stdout) p.stdout.on('data', d => { out += d; });
+      if (p.stderr) p.stderr.on('data', d => { out += d; });
+      p.on('error', e => { if (!done) { done = true; clearTimeout(t); resolve({ ok: false, detail: out + e.message }); } });
+      p.on('close', code => { if (!done) { done = true; clearTimeout(t); resolve({ ok: code === 0 || /sing-box/i.test(out), detail: 'code=' + code + ' ' + out.trim().slice(0, 200) }); } });
+    });
+  }
+  // 把已有二进制复制到候选目录并真 exec 探测；成功才定目录并缓存。srcBin 可为旧外部存储二进制（免重下载）。
+  async function resolveExecDir(srcBin, excludeDirs) {
+    if (TEST.binOverride) { execDirResolved = dataDir(); return execDirResolved; }
+    if (execDirResolved && !(excludeDirs || []).includes(execDirResolved)) return execDirResolved;
+    execProbeResults = [];
+    const cands = execCandidates().filter(d => !(excludeDirs || []).includes(d));
+    log('exec dir probe candidates=' + JSON.stringify(cands) + ' src=' + (srcBin || '(none)'));
+    for (const dir of cands) {
+      const dest = pathM.join(dir, 'sing-box');
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const probeFile = pathM.join(dir, '.exec-probe');
+        fs.writeFileSync(probeFile, 'singbox exec probe\n');
+        try { fs.chmodSync(probeFile, 0o755); } catch (e) {}
+        try { fs.unlinkSync(probeFile); } catch (e) {}
+        if (srcBin && pathM.resolve(srcBin) !== pathM.resolve(dest)) {
+          let needCopy = true;
+          try { needCopy = fs.statSync(dest).size !== fs.statSync(srcBin).size; } catch (e) {}
+          if (needCopy) fs.copyFileSync(srcBin, dest);
+          log('exec dir probe copy binary ' + srcBin + ' -> ' + dest);
+        }
+        if (!fs.existsSync(dest)) throw new Error('候选目录无二进制可探测');
+        try { fs.chmodSync(dest, 0o755); } catch (e) {}
+        const r = await runExecProbe(dest, dir);
+        execProbeResults.push({ dir, ok: r.ok, detail: r.detail });
+        log('exec dir probe ' + dir + ' ok=' + r.ok + ' ' + r.detail.slice(0, 300));
+        if (r.ok) {
+          execDirResolved = dir; execDirError = '';
+          if (settings.execDir !== dir) { settings.execDir = dir; saveSettings().catch(() => {}); }
+          log('exec dir chosen ' + dir + (isExternalPath(dir) ? ' (external)' : ''));
+          return dir;
+        }
+      } catch (e) {
+        execProbeResults.push({ dir, ok: false, detail: e.message });
+        log('exec dir probe ' + dir + ' ok=false ' + e.message);
+      }
+    }
+    execDirResolved = '';
+    execDirError = '没有可执行目录：候选 ' + cands.join(' / ') + ' 全部探测失败（外部存储 noexec 时 linker 映射不了二进制），已回退旧目录 ' + dataDir() + '，内核多半起不来；站点代理可改用外部代理 App 在 ' + settings.mixedPort + ' 端口开 mixed 代理';
+    log('exec dir probe ALL FAILED, fallback legacy ' + dataDir());
+    return '';
+  }
+  function workDir() { return execDirResolved || dataDir(); }
+  async function loadSettings() {
+    let got = null;
+    if (dbRef && dbRef.getObjectDefault) {
+      try { got = await dbRef.getObjectDefault('/singbox_setting', null); } catch (e) { log('db load fail', e.message); }
+    }
+    if (!got) { try { got = JSON.parse(fs.readFileSync(stateFile(), 'utf8')); } catch (e) {} }
+    if (got && typeof got === 'object') {
+      settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), got);
+      settings.sites = Object.assign({}, got.sites || {});
+      if (settings.sites.pikpak && settings.sites.pikpakshare === undefined) { settings.sites.pikpakshare = true; log('site proxy migrate pikpak -> pikpak+pikpakshare'); }
+      if (!settings.autoStartV4) { settings.autoStart = true; settings.autoStartV4 = true; log('keepalive migrate: autoStart default on (v4)'); saveSettings().catch(() => {}); }
+    }
+    if ((settings.subNodeCount || settings.subKind || settings.subUpdatedAt) && settings.configSubUrl !== settings.subUrl) { clearOldConfig('legacy-or-url-mismatch on load'); saveSettings().catch(() => {}); }
+    log('settings loaded sub=' + (settings.subUrl ? maskUrl(settings.subUrl) : '(none)') + ' autoStart=' + settings.autoStart + ' manualStop=' + !!settings.manualStop + ' kernelPid=' + (settings.kernelPid || 0) + ' adminPort=' + settings.adminPort + ' mixed=' + settings.mixedPort + ' clash=' + settings.clashPort + ' sites=' + JSON.stringify(settings.sites));
+    return settings;
+  }
+  async function saveSettings() {
+    try { fs.writeFileSync(stateFile(), JSON.stringify(settings, null, 2)); } catch (e) { log('state file save fail', e.message); }
+    if (dbRef && dbRef.push) {
+      try { await dbRef.push('/singbox_setting', JSON.parse(JSON.stringify(settings))); } catch (e) { log('db save fail', e.message); }
+    }
+  }
+  function publicSettings() {
+    return { subUrl: settings.subUrl, autoStart: !!settings.autoStart, manualStop: !!settings.manualStop, kernelPid: settings.kernelPid || 0, adminPort: settings.adminPort, mixedPort: settings.mixedPort, clashPort: settings.clashPort, sites: settings.sites, binVersion: settings.binVersion, subUpdatedAt: settings.subUpdatedAt, subNodeCount: settings.subNodeCount, subKind: settings.subKind, configValid: hasValidConfig(), execDir: settings.execDir || '' };
+  }
+
+
+  // ---------- 路由默认走节点（v7：绝不默认 DIRECT） ----------
+  function isDirectOutbound(o) { return !!o && (o.type === 'direct' || /^(direct|DIRECT)$/.test(str(o.tag))); }
+  function ensureProxyRoute(cfg) {
+    const outs = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
+    const byTag = {}; for (const o of outs) if (o && o.tag) byTag[o.tag] = o;
+    const isDirectTag = t => !t || /^(direct|DIRECT|block|dns-out)$/.test(str(t)) || isDirectOutbound(byTag[t]);
+    const real = outs.filter(o => o && o.tag && !['direct','block','dns','selector','urltest'].includes(o.type));
+    const urltests = outs.filter(o => o && o.type === 'urltest' && o.tag);
+    const selectors = outs.filter(o => o && o.type === 'selector' && o.tag);
+    const memberOk = t => byTag[t] && !isDirectTag(t);
+    // 每个 selector：direct 挪最后，default 缺失/DIRECT/不在成员里 -> 优先 urltest 成员，否则第一个真实成员
+    for (const sel of selectors) {
+      let members = Array.isArray(sel.outbounds) ? sel.outbounds.filter(t => byTag[t]) : [];
+      if (!members.some(memberOk)) members = urltests.map(o=>o.tag).concat(real.map(o=>o.tag), members);
+      sel.outbounds = members.filter(t=>!isDirectTag(t)).concat(members.filter(t=>isDirectTag(t)));
+      if (!sel.default || isDirectTag(sel.default) || !sel.outbounds.includes(sel.default)) {
+        sel.default = sel.outbounds.find(t => byTag[t] && byTag[t].type === 'urltest') || sel.outbounds.find(memberOk) || sel.default;
+      }
+    }
+    const prefSel = selectors.find(o=>/节点选择|PROXY|代理|GLOBAL/i.test(o.tag) && o.outbounds.some(memberOk)) || selectors.find(o=>o.outbounds.some(memberOk));
+    const preferred = (prefSel && prefSel.tag) || (urltests[0] && urltests[0].tag) || (real[0] && real[0].tag) || '';
+    cfg.route = cfg.route || {};
+    if (preferred && (!cfg.route.final || isDirectTag(cfg.route.final))) cfg.route.final = preferred;
+    if (Array.isArray(cfg.route.rule_set) && preferred) for (const rs of cfg.route.rule_set) if (rs && rs.type==='remote' && (!rs.download_detour || isDirectTag(rs.download_detour))) rs.download_detour = preferred;
+    if (cfg.dns && Array.isArray(cfg.dns.servers) && preferred) for (const sv of cfg.dns.servers) if (sv && sv.detour && isDirectTag(sv.detour)) sv.detour = preferred;
+    cfg.experimental = cfg.experimental || {};
+    cfg.experimental.clash_api = Object.assign({}, cfg.experimental.clash_api, { default_mode: 'Rule' });
+    log('route ensure final=' + str(cfg.route.final) + ' preferred=' + preferred + ' selectors=' + selectors.map(o=>o.tag+'->'+str(o.default)).join(','));
+    return cfg;
+  }
+  // ---------- 配置生成：sing-box JSON 直通注入（照 ConfigBuilder.patchUserConfig） ----------
+  function patchSingboxConfig(json) {
+    const cfg = JSON.parse(JSON.stringify(json));
+    const inbounds = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
+    const newIn = []; let hasMixed = false;
+    for (const ib of inbounds) {
+      if (!ib || ib.type !== 'mixed' || hasMixed) continue; // 只留一个 mixed（SOCKS5+HTTP 双协议），删 tun/socks/http 避免端口冲突
+      ib.listen = '127.0.0.1'; ib.listen_port = settings.mixedPort; delete ib.users; hasMixed = true;
+      newIn.push(ib);
+    }
+    if (!hasMixed) newIn.push({ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: settings.mixedPort });
+    cfg.inbounds = newIn;
+    cfg.experimental = cfg.experimental || {};
+    cfg.experimental.clash_api = Object.assign({}, cfg.experimental.clash_api, { external_controller: '127.0.0.1:' + settings.clashPort, secret: '' });
+    if (zashboardReady()) cfg.experimental.clash_api.external_ui = uiDir(); else delete cfg.experimental.clash_api.external_ui;
+    cfg.experimental.cache_file = Object.assign({ enabled: true }, cfg.experimental.cache_file || {}, { enabled: true, path: pathM.join(workDir(), 'cache.db') });
+    cfg.route = cfg.route || {};
+    cfg.route.auto_detect_interface = false;
+    ensureProxyRoute(cfg);
+    if (!cfg.log) cfg.log = { level: 'info', timestamp: true };
+    return cfg;
+  }
+  function isCompleteSingboxConfig(json) {
+    if (!json || !Array.isArray(json.inbounds) || !json.inbounds.length) return false;
+    if (!json.route || !Array.isArray(json.outbounds) || !json.outbounds.length) return false;
+    return json.outbounds.some(o => o && !['direct', 'block', 'dns', 'selector', 'urltest'].includes(o.type));
+  }
+
+  // ---------- 极简 YAML 子集解析（Clash 订阅常见形态：block map/list + flow + 标量） ----------
+  function yamlScalar(s) {
+    s = s.trim();
+    if (s === '' || s === '~' || s === 'null') return null;
+    if (s === 'true') return true;
+    if (s === 'false') return false;
+    if (/^-?\d+$/.test(s)) return parseInt(s, 10);
+    if (/^-?\d+\.\d+$/.test(s)) return parseFloat(s);
+    if ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'")) {
+      try { return s[0] === '"' ? JSON.parse(s) : s.slice(1, -1).replace(/''/g, "'"); } catch (e) { return s.slice(1, -1); }
+    }
+    if (s[0] === '[' && s[s.length - 1] === ']') {
+      const inner = s.slice(1, -1).trim();
+      return inner ? splitFlow(inner).map(yamlScalar) : [];
+    }
+    if (s[0] === '{' && s[s.length - 1] === '}') {
+      const inner = s.slice(1, -1).trim(); const o = {};
+      if (inner) for (const part of splitFlow(inner)) { const i = part.indexOf(':'); if (i > 0) o[part.slice(0, i).trim().replace(/^["']|["']$/g, '')] = yamlScalar(part.slice(i + 1)); }
+      return o;
+    }
+    return s;
+  }
+  function splitFlow(s) {
+    const out = []; let depth = 0, cur = '', q = '';
+    for (const ch of s) {
+      if (q) { cur += ch; if (ch === q) q = ''; continue; }
+      if (ch === '"' || ch === "'") { q = ch; cur += ch; continue; }
+      if (ch === '[' || ch === '{') depth++;
+      if (ch === ']' || ch === '}') depth--;
+      if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+      cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+  function parseYaml(text) {
+    const lines = [];
+    for (const raw of String(text).split(/\r?\n/)) {
+      if (!raw.trim() || raw.trim().startsWith('#') || raw.trim() === '---') continue;
+      const indent = raw.length - raw.trimStart().length;
+      lines.push({ indent, text: raw.trim() });
+    }
+    let pos = 0;
+    function parseBlock(indent) {
+      if (pos >= lines.length) return null;
+      if (lines[pos].text.startsWith('- ') || lines[pos].text === '-') {
+        const arr = [];
+        while (pos < lines.length && lines[pos].indent >= indent) {
+          if (lines[pos].indent > indent) { pos++; continue; }
+          if (!(lines[pos].text.startsWith('- ') || lines[pos].text === '-')) break;
+          const rest = lines[pos].text === '-' ? '' : lines[pos].text.slice(2);
+          if (!rest) { pos++; arr.push(parseBlock(lines[pos] ? lines[pos].indent : indent + 2)); continue; }
+          if (/^[^:\[\]{},]+:(\s|$)/.test(rest) && !rest.startsWith('http')) {
+            // list item 是 map 首行：改写为虚拟行后按 map 解析
+            lines[pos] = { indent: indent + 2, text: rest };
+            arr.push(parseBlock(indent + 2));
+          } else { arr.push(yamlScalar(rest)); pos++; }
+        }
+        return arr;
+      }
+      const obj = {};
+      while (pos < lines.length && lines[pos].indent >= indent && !lines[pos].text.startsWith('- ')) {
+        if (lines[pos].indent > indent) { pos++; continue; } // 折行续行/深缩进残行跳过，不中断整表
+        const m = lines[pos].text.match(/^([^:]+):\s*(.*)$/);
+        if (!m) { pos++; continue; }
+        const key = m[1].trim().replace(/^["']|["']$/g, '');
+        const val = m[2].trim();
+        pos++;
+        if (val === '' || val === '|' || val === '>') {
+          obj[key] = (pos < lines.length && lines[pos].indent > indent) ? parseBlock(lines[pos].indent) : null;
+        } else obj[key] = yamlScalar(val);
+      }
+      return obj;
+    }
+    return lines.length ? parseBlock(lines[0].indent) : null;
+  }
+
+  // ---------- Clash YAML -> sing-box（常见节点） ----------
+  function clashNodeToOutbound(p) {
+    if (!p || !p.name || !p.server || !p.port) return null;
+    const type = str(p.type).toLowerCase();
+    const base = { tag: str(p.name), server: str(p.server), server_port: Number(p.port) };
+    const tlsOpts = () => {
+      const t = { enabled: true, server_name: str(p.sni || p.servername || p.server) };
+      if (p['skip-cert-verify']) t.insecure = true;
+      if (Array.isArray(p.alpn) && p.alpn.length) t.alpn = p.alpn.map(str);
+      const fp = p['client-fingerprint'];
+      if (fp) t.utls = { enabled: true, fingerprint: str(fp) };
+      const reality = p['reality-opts'];
+      if (reality && reality['public-key']) t.reality = { enabled: true, public_key: str(reality['public-key']), short_id: str(reality['short-id'] || '') };
+      return t;
+    };
+    const transport = () => {
+      const net2 = str(p.network || 'tcp').toLowerCase();
+      if (net2 === 'ws') {
+        const o = p['ws-opts'] || {};
+        const tr = { type: 'ws', path: str(o.path || '/') };
+        if (o.headers && typeof o.headers === 'object') tr.headers = o.headers;
+        else if (p['ws-headers']) tr.headers = p['ws-headers'];
+        return tr;
+      }
+      if (net2 === 'grpc') { const o = p['grpc-opts'] || {}; return { type: 'grpc', service_name: str(o['grpc-service-name'] || '') }; }
+      if (net2 === 'h2' || net2 === 'http') { const o = p['h2-opts'] || p['http-opts'] || {}; return { type: 'http', host: Array.isArray(o.host) ? o.host.map(str) : (o.host ? [str(o.host)] : []), path: str(o.path || '/') }; }
+      return null;
+    };
+    try {
+      if (type === 'ss' || type === 'shadowsocks') {
+        const o = Object.assign({ type: 'shadowsocks' }, base, { method: str(p.cipher), password: str(p.password) });
+        if (p.plugin) { o.plugin = str(p.plugin); if (p['plugin-opts']) o.plugin_opts = typeof p['plugin-opts'] === 'string' ? p['plugin-opts'] : Object.entries(p['plugin-opts']).map(([k, v]) => k + '=' + v).join(';'); }
+        return o;
+      }
+      if (type === 'vmess') {
+        const o = Object.assign({ type: 'vmess' }, base, { uuid: str(p.uuid), security: str(p.cipher || 'auto'), alter_id: Number(p.alterId || p['alter-id'] || 0) });
+        if (p.tls) o.tls = tlsOpts();
+        const tr = transport(); if (tr) o.transport = tr;
+        return o;
+      }
+      if (type === 'vless') {
+        const o = Object.assign({ type: 'vless' }, base, { uuid: str(p.uuid) });
+        if (p.flow) o.flow = str(p.flow);
+        if (p.tls || p['reality-opts']) o.tls = tlsOpts();
+        const tr = transport(); if (tr) o.transport = tr;
+        return o;
+      }
+      if (type === 'trojan') {
+        const o = Object.assign({ type: 'trojan' }, base, { password: str(p.password), tls: tlsOpts() });
+        const tr = transport(); if (tr) o.transport = tr;
+        return o;
+      }
+      if (type === 'hysteria2' || type === 'hy2') {
+        const o = Object.assign({ type: 'hysteria2' }, base, { password: str(p.password || p.auth || ''), tls: tlsOpts() });
+        if (p.up) o.up_mbps = parseInt(p.up, 10) || undefined;
+        if (p.down) o.down_mbps = parseInt(p.down, 10) || undefined;
+        if (p.obfs) { o.obfs = { type: str(p.obfs), password: str(p['obfs-password'] || '') }; }
+        return o;
+      }
+      if (type === 'tuic') {
+        return Object.assign({ type: 'tuic' }, base, { uuid: str(p.uuid), password: str(p.password), congestion_control: str(p['congestion-controller'] || 'bbr'), tls: tlsOpts() });
+      }
+      if (type === 'socks5' || type === 'socks') return Object.assign({ type: 'socks', version: '5' }, base, p.username ? { username: str(p.username), password: str(p.password) } : {});
+      if (type === 'anytls') return Object.assign({ type: 'anytls' }, base, { password: str(p.password), tls: tlsOpts() });
+      if (type === 'hysteria') { const o = Object.assign({ type: 'hysteria' }, base, { auth_str: str(p['auth-str'] || p.auth || ''), tls: tlsOpts() }); if (p.up) o.up_mbps = parseInt(p.up, 10) || undefined; if (p.down) o.down_mbps = parseInt(p.down, 10) || undefined; if (p.obfs) o.obfs = str(p.obfs); return o; }
+      if (type === 'http') { const o = Object.assign({ type: 'http' }, base, p.username ? { username: str(p.username), password: str(p.password) } : {}); if (p.tls) o.tls = tlsOpts(); return o; }
+    } catch (e) { log('clash node convert fail', str(p.name), e.message); }
+    log('clash node type unsupported, skipped:', type, str(p.name));
+    return null;
+  }
+  // ---------- v17 模板化配置生成（照 Toperlock/sing-box-subscribe 模板 + 官方 1.12 DNS 新格式） ----------
+  function buildTemplateConfig(groups, nodes, finalTag) {
+    return {
+      log: { level: 'info', timestamp: true },
+      dns: { servers: [{ type: 'https', tag: 'dns-remote', server: '8.8.8.8', detour: finalTag }, { type: 'local', tag: 'dns-local' }], final: 'dns-remote', strategy: 'prefer_ipv4' },
+      inbounds: [{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: settings.mixedPort }],
+      outbounds: groups.concat(nodes, [{ type: 'direct', tag: 'direct' }]),
+      route: { final: finalTag, auto_detect_interface: false, default_domain_resolver: 'dns-local' },
+      experimental: { clash_api: Object.assign({ external_controller: '127.0.0.1:' + settings.clashPort, secret: '', default_mode: 'Rule' }, zashboardReady() ? { external_ui: uiDir() } : {}), cache_file: { enabled: true, path: pathM.join(workDir(), 'cache.db') } },
+    };
+  }
+  function clashToSingbox(doc) {
+    const proxies = (doc && (doc.proxies || doc.Proxy)) || [];
+    const outbounds = [];
+    const seen = new Set();
+    for (const p of proxies) {
+      const o = clashNodeToOutbound(p);
+      if (!o) continue;
+      if (seen.has(o.tag)) o.tag = o.tag + '-' + outbounds.length;
+      seen.add(o.tag);
+      outbounds.push(o);
+    }
+    if (!outbounds.length) return null;
+    const tags = outbounds.map(o => o.tag);
+    const groups = [];
+    const groupNames = new Set();
+    const groupNameSet = new Set((doc['proxy-groups']||[]).map(x=>str(x&&x.name)));
+    for (const g of (doc['proxy-groups'] || [])) {
+      if (!g || !g.name) continue;
+      let members = (Array.isArray(g.proxies) ? g.proxies.map(str) : []).filter(n => tags.includes(n) || groupNameSet.has(n) || n === 'DIRECT' || n === 'REJECT');
+      if (g['include-all'] || g['include-all-proxies'] || g['include-all-providers']) {
+        let pool = tags.slice();
+        const mkRe = f => { let pat = str(f), fl = ''; if (pat.startsWith('(?i)')) { pat = pat.slice(4); fl = 'i'; } return new RegExp(pat, fl); };
+        if (g.filter) { try { const re = mkRe(g.filter); pool = pool.filter(t => re.test(t)); } catch (e) {} }
+        if (g['exclude-filter']) { try { const re2 = mkRe(g['exclude-filter']); pool = pool.filter(t => !re2.test(t)); } catch (e) {} }
+        for (const t of pool) if (!members.includes(t)) members.push(t);
+      }
+      if (!members.length) continue;
+      const gt = str(g.type || 'select').toLowerCase();
+      if (gt === 'url-test' || gt === 'fallback' || gt === 'load-balance') {
+        groups.push({ type: 'urltest', tag: str(g.name), outbounds: members, url: str(g.url || 'https://www.gstatic.com/generate_204'), interval: '3m', tolerance: 50, interrupt_exist_connections: true });
+      } else {
+        groups.push({ type: 'selector', tag: str(g.name), outbounds: members.concat(['direct']), default: members[0], interrupt_exist_connections: true });
+      }
+      groupNames.add(str(g.name));
+    }
+    if (!groups.some(g => g.type === 'selector')) {
+      groups.unshift({ type: 'selector', tag: 'PROXY', outbounds: tags.concat(['direct']), default: tags[0], interrupt_exist_connections: true });
+    }
+    const finalTag = (groups.find(g => g.type === 'selector') || groups[0]).tag;
+    return { cfg: buildTemplateConfig(groups, outbounds, finalTag), nodeCount: outbounds.length };
+  }
+  // ---------- 节点链接订阅（base64 / 明文逐行 vless/trojan/ss/vmess/hy2/tuic） ----------
+  function b64Loose(s) {
+    let t = str(s).trim().replace(/-/g, '+').replace(/_/g, '/');
+    while (t.length % 4) t += '=';
+    return Buffer.from(t, 'base64').toString('utf8');
+  }
+  function linkTransport(q) {
+    const net2 = str(q.get('type') || q.get('network') || 'tcp').toLowerCase();
+    if (net2 === 'ws') {
+      const tr = { type: 'ws', path: str(q.get('path') || '/') };
+      const host = q.get('host'); if (host) tr.headers = { Host: host };
+      const ed = q.get('ed'); if (ed) tr.max_early_data = Number(ed) || 0, tr.early_data_header_name = 'Sec-WebSocket-Protocol';
+      return tr;
+    }
+    if (net2 === 'grpc') return { type: 'grpc', service_name: str(q.get('serviceName') || q.get('service_name') || '') };
+    if (net2 === 'h2' || net2 === 'http') return { type: 'http', host: q.get('host') ? [q.get('host')] : [], path: str(q.get('path') || '/') };
+    if (net2 === 'httpupgrade') return { type: 'httpupgrade', host: str(q.get('host') || ''), path: str(q.get('path') || '/') };
+    return null;
+  }
+  function linkTls(q, server, force) {
+    const sec = str(q.get('security') || '').toLowerCase();
+    if (!force && sec !== 'tls' && sec !== 'reality') return null;
+    const t = { enabled: true, server_name: str(q.get('sni') || q.get('peer') || q.get('host') || server) };
+    if (q.get('insecure') === '1' || q.get('allowInsecure') === '1' || q.get('allow_insecure') === '1') t.insecure = true;
+    const alpn = q.get('alpn'); if (alpn) t.alpn = alpn.split(',').map(s => s.trim()).filter(Boolean);
+    const fp = q.get('fp'); if (fp) t.utls = { enabled: true, fingerprint: fp };
+    if (sec === 'reality' || q.get('pbk')) t.reality = { enabled: true, public_key: str(q.get('pbk') || ''), short_id: str(q.get('sid') || '') };
+    return t;
+  }
+  function parseNodeLink(line) {
+    const raw = str(line).trim();
+    const m = raw.match(/^([a-z0-9+.-]+):\/\//i);
+    if (!m) return null;
+    const scheme = m[1].toLowerCase();
+    try {
+      if (scheme === 'vmess') {
+        const j = JSON.parse(b64Loose(raw.slice(8)));
+        const o = { type: 'vmess', tag: str(j.ps || j.add), server: str(j.add), server_port: Number(j.port), uuid: str(j.id), security: str(j.scy || 'auto'), alter_id: Number(j.aid || 0) };
+        const q = new URLSearchParams({ type: str(j.net || 'tcp'), host: str(j.host || ''), path: str(j.path || '/'), security: str(j.tls || ''), sni: str(j.sni || j.host || ''), fp: str(j.fp || ''), alpn: str(j.alpn || '') });
+        const tls = linkTls(q, o.server, false); if (tls) o.tls = tls;
+        const tr = linkTransport(q); if (tr) o.transport = tr;
+        return o.server && o.server_port ? o : null;
+      }
+      if (scheme === 'ss') {
+        let rest = raw.slice(5), name = '';
+        const hashI = rest.indexOf('#'); if (hashI >= 0) { name = decodeURIComponent(rest.slice(hashI + 1)); rest = rest.slice(0, hashI); }
+        let plugin = ''; const qI = rest.indexOf('?');
+        if (qI >= 0) { plugin = new URLSearchParams(rest.slice(qI + 1)).get('plugin') || ''; rest = rest.slice(0, qI); }
+        let method = '', password = '', hostport = '';
+        if (rest.includes('@')) {
+          const at = rest.lastIndexOf('@');
+          let user = b64Loose(decodeURIComponent(rest.slice(0, at))); if (!user.includes(':')) user = decodeURIComponent(rest.slice(0, at));
+          const ci = user.indexOf(':'); method = user.slice(0, ci); password = user.slice(ci + 1);
+          hostport = rest.slice(at + 1);
+        } else {
+          const dec = b64Loose(decodeURIComponent(rest));
+          const at = dec.lastIndexOf('@'); const user = dec.slice(0, at);
+          const ci = user.indexOf(':'); method = user.slice(0, ci); password = user.slice(ci + 1);
+          hostport = dec.slice(at + 1);
+        }
+        const hp = hostport.match(/^\[([^\]]+)\]:(\d+)$/) || hostport.match(/^(.+):(\d+)$/);
+        if (!hp || !method) return null;
+        const o = { type: 'shadowsocks', tag: name || hp[1], server: hp[1], server_port: Number(hp[2]), method, password };
+        if (plugin) { const parts = plugin.split(';'); o.plugin = parts[0]; if (parts.length > 1) o.plugin_opts = parts.slice(1).join(';'); }
+        return o;
+      }
+      const u = new URL(raw);
+      const q = u.searchParams;
+      const name = u.hash ? decodeURIComponent(u.hash.slice(1)) : u.hostname;
+      const server = u.hostname.replace(/^\[|\]$/g, '');
+      const port = Number(u.port) || (scheme === 'http' ? 80 : 443);
+      const user = decodeURIComponent(u.username || '');
+      const pass = decodeURIComponent(u.password || '');
+      const base = { tag: name, server, server_port: port };
+      if (scheme === 'vless') {
+        const o = Object.assign({ type: 'vless' }, base, { uuid: user });
+        if (q.get('flow')) o.flow = q.get('flow');
+        const tls = linkTls(q, server, false); if (tls) o.tls = tls;
+        const tr = linkTransport(q); if (tr) o.transport = tr;
+        return user ? o : null;
+      }
+      if (scheme === 'trojan') {
+        const o = Object.assign({ type: 'trojan' }, base, { password: user, tls: linkTls(q, server, true) });
+        const tr = linkTransport(q); if (tr) o.transport = tr;
+        return user ? o : null;
+      }
+      if (scheme === 'hysteria2' || scheme === 'hy2') {
+        const o = Object.assign({ type: 'hysteria2' }, base, { password: user, tls: linkTls(q, server, true) });
+        if (q.get('obfs')) o.obfs = { type: q.get('obfs'), password: str(q.get('obfs-password') || '') };
+        if (q.get('up')) o.up_mbps = parseInt(q.get('up'), 10) || undefined;
+        if (q.get('down')) o.down_mbps = parseInt(q.get('down'), 10) || undefined;
+        if (q.get('mport')) o.server_ports = String(q.get('mport')).split(',').map(x => x.trim()).filter(Boolean);
+        return user ? o : null;
+      }
+      if (scheme === 'tuic') {
+        const o = Object.assign({ type: 'tuic' }, base, { uuid: user, password: pass, congestion_control: str(q.get('congestion_control') || 'bbr'), tls: Object.assign(linkTls(q, server, true), q.get('alpn') ? {} : { alpn: ['h3'] }) });
+        return user ? o : null;
+      }
+      if (scheme === 'socks' || scheme === 'socks5') return Object.assign({ type: 'socks', version: '5' }, base, user ? { username: user, password: pass } : {});
+      if (scheme === 'http' || scheme === 'https') {
+        const o = Object.assign({ type: 'http' }, base, user ? { username: user, password: pass } : {});
+        if (scheme === 'https') o.tls = linkTls(q, server, true);
+        return o;
+      }
+    } catch (e) { log('node link parse fail', scheme, e.message); }
+    return null;
+  }
+  // 明文链接 anywhere 提取：不要求行首（HTML/JSON 转义/前缀垃圾里嵌的链接也捞）
+  function extractNodeLinks(text) {
+    const t = str(text).replace(/\\\//g, '/').replace(/&amp;/g, '&');
+    const found = t.match(/(?:ss|vmess|vless|trojan|hysteria2|hy2|tuic|socks5?):\/\/[^\s"'<>\\]+/gi) || [];
+    return found.map(x => x.replace(/[)\]},;.]+$/, ''));
+  }
+  function linksToSingbox(text) {
+    const outbounds = []; const seen = new Set();
+    for (const line of extractNodeLinks(text)) {
+      const o = parseNodeLink(line);
+      if (!o) continue;
+      if (seen.has(o.tag)) o.tag = o.tag + '-' + outbounds.length;
+      seen.add(o.tag);
+      outbounds.push(o);
+    }
+    if (!outbounds.length) return null;
+    const tags = outbounds.map(o => o.tag);
+    const groups = [
+      { type: 'selector', tag: 'PROXY', outbounds: ['AUTO'].concat(tags, ['direct']), default: 'AUTO', interrupt_exist_connections: true },
+      { type: 'urltest', tag: 'AUTO', outbounds: tags, url: 'https://www.gstatic.com/generate_204', interval: '3m', tolerance: 50, interrupt_exist_connections: true },
+    ];
+    return { cfg: buildTemplateConfig(groups, outbounds, 'PROXY'), nodeCount: outbounds.length };
+  }
+  function buildConfigFromRaw(raw, _depth) {
+    const depth = _depth || 0;
+    // 去 BOM / 零宽 / 首尾空白（宿主 fetch 可能带 BOM 或包裹空白）
+    const text = str(raw).replace(/^\uFEFF/, '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    if (!text) return { err: '订阅内容为空' };
+    const tryJson = (j) => {
+      if (!j || typeof j !== 'object') return null;
+      if (Array.isArray(j)) {
+        const outs = j.filter(o => o && typeof o === 'object' && o.type && o.tag);
+        if (outs.length) return { cfg: patchSingboxConfig({ outbounds: outs }), kind: 'sing-box JSON(数组补全)', nodeCount: outs.length };
+        return null;
+      }
+      if (isCompleteSingboxConfig(j)) {
+        const cfg = patchSingboxConfig(j);
+        const n = cfg.outbounds.filter(o => o && !['direct', 'block', 'dns', 'selector', 'urltest'].includes(o.type)).length;
+        return { cfg, kind: 'sing-box JSON', nodeCount: n };
+      }
+      if (Array.isArray(j.outbounds) && j.outbounds.length) {
+        return { cfg: patchSingboxConfig(j), kind: 'sing-box JSON(补全)', nodeCount: j.outbounds.length };
+      }
+      if (Array.isArray(j.proxies) && j.proxies.length) {
+        const r = clashToSingbox(j);
+        if (r) return { cfg: ensureProxyRoute(r.cfg), kind: 'Clash JSON 转换', nodeCount: r.nodeCount };
+      }
+      return null;
+    };
+    // 1) sing-box / Clash JSON：整文解析，失败再抠首个 { 到末个 }（前缀垃圾/HTML 包裹）
+    try { const r = tryJson(JSON.parse(text)); if (r) return r; } catch (e) {}
+    const jStart = text.indexOf('{'), jEnd = text.lastIndexOf('}');
+    if (jStart > 0 && jEnd > jStart) {
+      try { const r = tryJson(JSON.parse(text.slice(jStart, jEnd + 1))); if (r) return r; } catch (e) {}
+    }
+    // 2) 明文节点链接 anywhere（不要求行首）
+    if (extractNodeLinks(text).length) {
+      const r = linksToSingbox(text);
+      if (r) return { cfg: ensureProxyRoute(r.cfg), kind: '节点链接订阅', nodeCount: r.nodeCount };
+    }
+    // 3) Clash YAML：整文解析，失败再从 proxies: 行起解析（前缀垃圾）
+    const tryYaml = (t) => {
+      try {
+        const doc = parseYaml(t);
+        if (doc && Array.isArray(doc.proxies) && doc.proxies.length) {
+          const r = clashToSingbox(doc);
+          if (r) return { cfg: ensureProxyRoute(r.cfg), kind: 'Clash YAML 转换', nodeCount: r.nodeCount };
+        }
+      } catch (e) {}
+      return null;
+    };
+    let yr = tryYaml(text);
+    if (yr) return yr;
+    const pIdx = text.search(/^\s*proxies\s*:/m);
+    if (pIdx > 0) { yr = tryYaml(text.slice(pIdx)); if (yr) return yr; }
+    // 4) base64：不设严格正则门控。候选 = 整文去空白 / 每个 [A-Za-z0-9+/=_-] 连续串（长优先）/
+    //    全部连续串拼接（换行折叠的 base64）；逐个试解码，解出链接/JSON/YAML 就用。
+    if (depth < 3) {
+      const runs = text.match(/[A-Za-z0-9+/=_-]{24,}/g) || [];
+      const cands = [];
+      const pushCand = c => { if (c && c.length >= 24 && !cands.includes(c)) cands.push(c); };
+      pushCand(text.replace(/\s/g, ''));
+      if (runs.length > 1) pushCand(runs.join(''));
+      runs.slice().sort((a, b) => b.length - a.length).slice(0, 8).forEach(pushCand);
+      for (const cand of cands) {
+        let dec = '';
+        try { dec = b64Loose(cand); } catch (e) { continue; }
+        if (!dec || dec === text) continue;
+        const decTrim = dec.replace(/^\uFEFF/, '').trim();
+        const looks = extractNodeLinks(decTrim).length || decTrim.startsWith('{') || decTrim.startsWith('[') || /^\s*proxies\s*:/m.test(decTrim) || /^[A-Za-z0-9+/=_\-\s]{24,}$/.test(decTrim);
+        if (!looks) continue;
+        const inner = buildConfigFromRaw(decTrim, depth + 1);
+        if (!inner.err) return Object.assign({}, inner, { kind: 'base64(' + inner.kind + ')' });
+      }
+    }
+    return { err: '认不出订阅格式（已试 sing-box JSON / Clash YAML / base64 / 明文节点链接）：len=' + text.length + ' head=' + JSON.stringify(text.slice(0, 100)) };
+  }
+
+  // ---------- 执行能力探针（child_process 桩证据见段头；顶层段不在沙箱内，实测为准） ----------
+  let spawnFn = null, spawnProbe = { ok: null, detail: '未探测' };
+  function probeSpawn() {
+    if (spawnProbe.ok !== null) return spawnProbe;
+    try {
+      const cp = require('node:child_process');
+      if (!cp || typeof cp.spawn !== 'function') throw new Error('child_process.spawn 不存在');
+      spawnFn = cp.spawn;
+      // 同步探针：spawn 一个必不存在的命令，桩实现会同步抛「外部包运行环境未启用」
+      const p = spawnFn('__singbox_probe_nonexist__', [], { stdio: 'ignore' });
+      if (p && p.on) p.on('error', () => {});
+      if (p && p.kill) try { p.kill(); } catch (e) {}
+      spawnProbe = { ok: true, detail: 'child_process.spawn 可调用（顶层段不在外部包沙箱内）' };
+    } catch (e) {
+      spawnFn = null;
+      spawnProbe = { ok: false, detail: 'child_process 被桩：' + e.message };
+    }
+    log('spawn probe', JSON.stringify(spawnProbe));
+    return spawnProbe;
+  }
+
+  // ---------- 二进制下载（CNB 镜像照 Java BinaryCommon，GitHub 官方兜底） ----------
+  function binPath() { return TEST.binOverride || pathM.join(workDir(), 'sing-box'); }
+  function legacyBinPath() { return pathM.join(dataDir(), 'sing-box'); }
+  function configPath() { return pathM.join(workDir(), 'config.json'); }
+  // v15: 旧配置清理。config 可能在数据目录或执行目录（execDirResolved/settings.execDir），全清。
+  function configDirs() {
+    const dirs = [];
+    for (const d of [workDir(), dataDir(), execDirResolved, settings.execDir]) if (d && !dirs.includes(d)) dirs.push(d);
+    return dirs;
+  }
+  function clearOldConfig(why) {
+    let removed = 0;
+    for (const d of configDirs()) {
+      for (const f of ['config.json', 'cache.db']) {
+        try { if (fs.existsSync(pathM.join(d, f))) { fs.rmSync(pathM.join(d, f), { force: true }); removed++; } } catch (e) { log('clear old config fail', d, f, e.message); }
+      }
+    }
+    settings.subKind = ''; settings.subNodeCount = 0; settings.subUpdatedAt = 0; settings.configSubUrl = '';
+    log('old subscription config cleared (' + why + ') removedFiles=' + removed + ' nodes=0');
+    return removed;
+  }
+  function hasValidConfig() {
+    return !!(settings.subUrl && settings.configSubUrl === settings.subUrl && settings.subNodeCount > 0 && configDirs().some(d => fs.existsSync(pathM.join(d, 'config.json'))));
+  }
+  function archName() {
+    const a = process.arch || '';
+    if (a === 'arm64') return 'arm64';
+    if (a === 'arm') return 'arm';
+    if (a === 'x64') return 'amd64';
+    return a || 'arm64';
+  }
+  async function downloadToBuffer(url, timeoutMs) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs || 60000);
+    try {
+      const r = await origFetch(url, { headers: { 'User-Agent': 'sing-box/1.0' }, signal: ctrl.signal, redirect: 'follow' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return Buffer.from(await r.arrayBuffer());
+    } finally { clearTimeout(t); }
+  }
+  function extractTarGz(buf, wantBase) {
+    const tar = zlib.gunzipSync(buf);
+    let off = 0;
+    while (off + 512 <= tar.length) {
+      const name = tar.toString('utf8', off, off + 100).replace(/\0.*$/, '');
+      if (!name) break;
+      const size = parseInt(tar.toString('utf8', off + 124, off + 136).replace(/\0.*$/, '').trim() || '0', 8) || 0;
+      const type = String.fromCharCode(tar[off + 156] || 48);
+      const prefix = tar.toString('utf8', off + 345, off + 500).replace(/\0.*$/, '');
+      const full = prefix ? prefix + '/' + name : name;
+      if ((type === '0' || type === '\0') && pathM.basename(full) === wantBase && size > 0) {
+        return tar.subarray(off + 512, off + 512 + size);
+      }
+      off += 512 + Math.ceil(size / 512) * 512;
+    }
+    return null;
+  }
+  function findExistingBinary() {
+    const spots = [];
+    if (settings.execDir) spots.push(pathM.join(settings.execDir, 'sing-box'));
+    if (execDirResolved) spots.push(pathM.join(execDirResolved, 'sing-box'));
+    spots.push(legacyBinPath());
+    for (const d of execCandidates()) spots.push(pathM.join(d, 'sing-box'));
+    for (const f of spots) {
+      try { const st = fs.statSync(f); if (st.size > 1000000) return f; } catch (e) {}
+    }
+    return '';
+  }
+  // v26 云端下载 sing-box 二进制（Kimura：包小点，去掉内嵌）：首次启动多源下载到内部 exec 目录缓存，固定版 md5 校验。
+  const CLOUD_BIN = { version: '1.12.12', size: 45653672, md5: '71dbeab63e136150ac57415439093ea0' };
+  function binarySources(arch) {
+    const sources = [];
+    const u = 'https://github.com/SagerNet/sing-box/releases/download/v' + CLOUD_BIN.version + '/sing-box-' + CLOUD_BIN.version + '-android-' + arch + '.tar.gz';
+    const md5 = arch === 'arm64' ? CLOUD_BIN.md5 : '';
+    sources.push({ url: 'https://gh-proxy.org/' + u, kind: 'tar', label: 'GitHub官方(gh-proxy)', md5 });
+    sources.push({ url: u, kind: 'tar', label: 'GitHub官方', md5 });
+    if (arch === 'arm64' || arch === 'arm') {
+      const cnbName = arch === 'arm' ? 'sing-box-arm32' : 'sing-box-arm64';
+      for (const dir of ['/libs/', '/goSingBox/', '/singbox/', '/bin/']) sources.push({ url: 'https://cnb.cool/ai-danmu/GoProxy/-/git/raw/main' + dir + cnbName, kind: 'raw', label: 'CNB镜像' + dir, md5: '' });
+    }
+    return sources;
+  }
+  async function ensureBinary(force) {
+    if (TEST.binOverride) return { ok: true, path: binPath(), cached: true };
+    if (!force) {
+      const existing = findExistingBinary();
+      if (existing) {
+        log('binary exists (cloud cache)', existing, 'resolve exec dir (copy, no re-download)');
+        await resolveExecDir(existing);
+        return { ok: true, path: binPath(), cached: true, execDir: execDirResolved, execDirError };
+      }
+    }
+    const dest = legacyBinPath();
+    const arch = archName();
+    const sources = binarySources(arch);
+    const version = CLOUD_BIN.version;
+    let lastErr = '';
+    for (const s of sources) {
+      try {
+        log('binary download try', s.label, maskUrl(s.url));
+        const buf = await downloadToBuffer(s.url, 120000);
+        let bin = null;
+        if (s.kind === 'tar') bin = extractTarGz(buf, 'sing-box');
+        else bin = buf;
+        if (!bin || bin.length < 1000000 || bin[0] !== 0x7f || bin[1] !== 0x45) throw new Error('下载内容不是 ELF 二进制 size=' + (bin ? bin.length : 0));
+        const binMd5 = crypto.createHash('md5').update(bin).digest('hex');
+        if (s.md5 && binMd5 !== s.md5) throw new Error('二进制 md5 校验失败 expect=' + s.md5 + ' got=' + binMd5);
+        log('binary md5 ok', s.label, binMd5);
+        fs.writeFileSync(dest, bin);
+        try { fs.chmodSync(dest, 0o755); } catch (e) {}
+        settings.binVersion = (s.kind === 'tar' ? 'v' + version : 'CNB镜像') + ' ' + arch + ' (cloud)';
+        await saveSettings();
+        log('binary downloaded', s.label, 'size=' + bin.length, 'version=' + settings.binVersion);
+        execDirResolved = '';
+        await resolveExecDir(dest);
+        return { ok: true, path: binPath(), version: settings.binVersion, execDir: execDirResolved, execDirError };
+      } catch (e) { lastErr = s.label + ': ' + e.message; log('binary download fail', lastErr); }
+    }
+    return { ok: false, err: 'sing-box 二进制下载失败（' + lastErr + '）' };
+  }
+  let reloadInFlight = false;
+  async function reloadBinary() {
+    if (reloadInFlight) return { ok: false, err: '二进制重载进行中', busy: true };
+    reloadInFlight = true;
+    try {
+      log('binary reload start: stop kernel, clear cached binary, re-download from cloud');
+      await stopKernel({ manual: false });
+      settings.manualStop = false; await saveSettings();
+      const spots = new Set();
+      if (settings.execDir) spots.add(pathM.join(settings.execDir, 'sing-box'));
+      if (execDirResolved) spots.add(pathM.join(execDirResolved, 'sing-box'));
+      spots.add(legacyBinPath());
+      for (const d of execCandidates()) spots.add(pathM.join(d, 'sing-box'));
+      if (TEST.binOverride) log('binary reload clear cache skipped (test binOverride)'); else for (const f of spots) { try { fs.unlinkSync(f); log('binary reload cleared cache', f); } catch (e) {} }
+      execDirResolved = ''; execProbeResults = []; execDirError = '';
+      const r = await ensureBinary(true);
+      if (!r.ok) { procState = 'stopped'; procError = r.err; log('binary reload download failed', r.err); return { ok: false, err: r.err }; }
+      log('binary reload downloaded ok version=' + (settings.binVersion || '') + ', restarting kernel');
+      let sr; for (let i = 0; i < 50; i++) { sr = await startKernel({ manual: true, reason: 'binary-reload' }); if (!sr.busy) break; await sleep(200); }
+      log('binary reload restart result', JSON.stringify(sr));
+      return sr.ok ? { ok: true, version: settings.binVersion, restarted: true } : { ok: false, err: '二进制已重载但内核重启失败：' + (sr.err || ''), version: settings.binVersion };
+    } finally { reloadInFlight = false; }
+  }
+  function linkerPath() {
+    for (const p of ['/apex/com.android.runtime/bin/linker64', '/system/bin/linker64', '/apex/com.android.runtime/bin/linker', '/system/bin/linker']) {
+      try { if (fs.existsSync(p)) return p; } catch (e) {}
+    }
+    return '';
+  }
+  function isExecPermissionError(out) { return /couldn't map|Permission denied|permission denied|EACCES|ENOEXEC/i.test(str(out)); }
+  function runOnce(args, timeoutMs) {
+    return new Promise(resolve => {
+      const probe = probeSpawn();
+      if (!probe.ok) return resolve({ code: -1, out: probe.detail });
+      if (TEST.simulateNoexec && TEST.simulateNoexec.some(d => binPath().startsWith(d))) return resolve({ code: 1, out: 'error: couldn\'t map "' + binPath() + '" segment 3: Permission denied (simulated noexec)' });
+      const linker = TEST.binOverride ? '' : linkerPath();
+      const cmd = linker || binPath();
+      const argv = linker ? [binPath()].concat(args) : args;
+      let out = '', done = false;
+      let p;
+      try { p = spawnFn(cmd, argv, { cwd: workDir() }); } catch (e) { return resolve({ code: -1, out: e.message }); }
+      const t = setTimeout(() => { if (!done) { done = true; try { p.kill('SIGKILL'); } catch (e) {} resolve({ code: -2, out: out + '\n(timeout)' }); } }, timeoutMs || 20000);
+      if (p.stdout) p.stdout.on('data', d => { out += d; });
+      if (p.stderr) p.stderr.on('data', d => { out += d; });
+      p.on('error', e => { if (!done) { done = true; clearTimeout(t); resolve({ code: -1, out: out + e.message }); } });
+      p.on('close', code => { if (!done) { done = true; clearTimeout(t); resolve({ code, out }); } });
+    });
+  }
+
+  // v18: check 与启动一致——先确保内部 exec 目录副本，再 linker 执行（runOnce 内含 linker）；
+  // 权限类失败（noexec/Permission denied）排除坏目录重探重试；仍权限失败返回 permission=true，调用方不拦截写盘。
+  async function runCheckGate(cfgObj, label) {
+    const srcBin = TEST.binOverride || findExistingBinary();
+    if (!srcBin || !spawnFn) return { skipped: true };
+    if (!execDirResolved && !TEST.binOverride) await resolveExecDir(srcBin);
+    const writeTmp = () => { const f = pathM.join(workDir(), 'config_check.json'); fs.writeFileSync(f, JSON.stringify(cfgObj, null, 2)); return f; };
+    let tmpCfg = writeTmp();
+    log(label + ' check bin=' + binPath() + ' workDir=' + workDir() + ' linker=' + (TEST.binOverride ? '(override)' : (linkerPath() || '(none)')));
+    let chk = await runOnce(['check', '-c', tmpCfg], 30000);
+    log(label + ' check code=' + chk.code + (chk.code === 0 ? '' : ' out=' + chk.out.slice(-300)));
+    if (chk.code !== 0 && isExecPermissionError(chk.out)) {
+      const badDir = workDir();
+      log(label + ' check hit exec permission (not config error), re-probe exec dirs excluding ' + badDir);
+      execDirResolved = '';
+      const chosen = await resolveExecDir(findExistingBinary() || srcBin, [badDir]);
+      if (chosen) {
+        tmpCfg = writeTmp();
+        log(label + ' check retry bin=' + binPath() + ' workDir=' + workDir());
+        chk = await runOnce(['check', '-c', tmpCfg], 30000);
+        log(label + ' check retry code=' + chk.code + (chk.code === 0 ? '' : ' out=' + chk.out.slice(-300)));
+      } else log(label + ' check re-probe found no exec dir, permission error stands');
+    }
+    try { fs.rmSync(tmpCfg, { force: true }); } catch (e) {}
+    if (chk.code === 0) return { ok: true };
+    if (isExecPermissionError(chk.out)) return { ok: false, permission: true, out: chk.out };
+    return { ok: false, permission: false, out: chk.out };
+  }
+  // ---------- 内核进程管理 / 外部代理模式 ----------
+  let proc = null, procStartedAt = 0, procState = 'stopped', procError = '';
+  let startInFlight = false, watchdogTimer = null, watchdogFails = 0, watchdogNextAt = 0, lastReviveReason = '';
+  function pidAlive(pid) { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e && e.code === 'EPERM'; } }
+  function kernelLogPath() { return pathM.join(workDir(), 'kernel.log'); }
+  function portOpen(port, timeoutMs) {
+    return new Promise(resolve => {
+      const s = net.connect({ host: '127.0.0.1', port });
+      const t = setTimeout(() => { try { s.destroy(); } catch (e) {} resolve(false); }, timeoutMs || 600);
+      s.once('connect', () => { clearTimeout(t); s.destroy(); resolve(true); });
+      s.once('error', () => { clearTimeout(t); resolve(false); });
+    });
+  }
+  async function status() {
+    const mixed = await portOpen(settings.mixedPort);
+    const clash = await portOpen(settings.clashPort);
+    const procRunning = !!(proc && !proc.killed && proc.exitCode == null);
+    const adopted = !procRunning && mixed && pidAlive(settings.kernelPid);
+    const running = procRunning || adopted;
+    return {
+      state: running ? 'running' : (mixed ? 'external' : procState),
+      running, adopted, external: !running && mixed, manualStop: !!settings.manualStop, kernelPid: (proc && proc.pid) || settings.kernelPid || 0,
+      watchdog: { fails: watchdogFails, nextAt: watchdogNextAt, lastReviveReason },
+      mixedPort: settings.mixedPort, clashPort: settings.clashPort, adminPort: settings.adminPort,
+      mixedOpen: mixed, clashOpen: clash,
+      startedAt: procStartedAt, error: procError,
+      spawnProbe, binVersion: settings.binVersion, execDir: execDirResolved || settings.execDir || '', workDir: workDir(), execProbeResults, execDirError,
+      hasSub: !!settings.subUrl, subKind: settings.subKind, subNodeCount: settings.subNodeCount, subUpdatedAt: settings.subUpdatedAt, configValid: hasValidConfig(),
+      sites: settings.sites, autoStart: !!settings.autoStart, keepalive: true,
+      panel: { zashboardReady: zashboardReady(), uiDir: uiDir(), zashboardUrl: zashboardUrl(), builtinUrl: '/panel' },
+    };
+  }
+
+  function clearSelectorCache(why) {
+    try { fs.rmSync(pathM.join(workDir(), 'cache.db'), { force: true }); log('selector cache cleared (' + why + '): cache.db removed so old DIRECT selection cannot override default'); } catch (e) { log('cache clear fail', e.message); }
+  }
+  // 已有 config.json 就地修复路由；返回是否改动（改动需重启内核+清 cache）
+  function syncRouteInConfig() {
+    try {
+      if (!fs.existsSync(configPath())) return false;
+      const raw = fs.readFileSync(configPath(), 'utf8');
+      const cfg = patchSingboxConfig(JSON.parse(raw));
+      const next = JSON.stringify(cfg, null, 2);
+      const changed = next !== JSON.stringify(JSON.parse(raw), null, 2);
+      if (changed) { fs.writeFileSync(configPath(), next); log('config route synced (final=' + str(cfg.route && cfg.route.final) + ')'); }
+      return changed;
+    } catch (e) { log('config route sync fail', e.message); return false; }
+  }
+  // 面板/启动后：当前选 DIRECT 的组自动切到 urltest/第一个真实节点
+  async function ensureSelectionNotDirect(why) {
+    try {
+      if (!(await portOpen(settings.clashPort, 600))) return { ok: false, err: 'clash_api not open' };
+      const d = await panelProxies(); const switched = [];
+      for (const g of d.groups) {
+        if (!/^(direct|DIRECT)$/.test(str(g.now))) continue;
+        const cand = g.all.filter(n => !/^(direct|DIRECT|block|dns-out)$/i.test(n));
+        if (!cand.length) continue;
+        const pick = cand.find(n => d.nodes[n] && d.nodes[n].type === 'URLTest') || cand.slice().sort((a,b)=>((d.nodes[a]&&d.nodes[a].delay)||9e9)-((d.nodes[b]&&d.nodes[b].delay)||9e9))[0];
+        const r = await clashRequest('/proxies/' + encodeURIComponent(g.name), { method: 'PUT', body: { name: pick } });
+        log('auto-switch group=' + g.name + ' DIRECT -> ' + pick + ' http=' + r.status + ' why=' + why);
+        if (r.status >= 200 && r.status < 300) switched.push(g.name + '->' + pick);
+      }
+      return { ok: true, switched };
+    } catch (e) { log('ensureSelectionNotDirect fail', why, e.message); return { ok: false, err: e.message }; }
+  }
+  const SUB_UAS = ['sing-box/1.0', 'clash.meta', 'Clash', 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36', null];
+  function subHead(raw) { return JSON.stringify(str(raw).replace(/[\r\n\t]+/g, ' ').slice(0, 100)); }
+  // ua=null 表示不带 User-Agent 头（宿主 fetch 可能忽略自定义 UA，靠多 UA + 解析容错兜底）
+  async function fetchSubRaw(url, ua) {
+    const uaLabel = ua || '(无UA)';
+    const doFetch = async (withSignal) => {
+      const ctrl = withSignal ? new AbortController() : null;
+      const t = ctrl ? setTimeout(() => ctrl.abort(), 20000) : null;
+      try {
+        const opts = { headers: ua ? { 'User-Agent': ua } : {}, redirect: 'follow' };
+        if (ctrl) opts.signal = ctrl.signal;
+        const r = await origFetch(url, opts);
+        const raw = await r.text();
+        let ctype = '';
+        try { ctype = (r.headers && r.headers.get && r.headers.get('content-type')) || ''; } catch (e) {}
+        log('sub fetch attempt ua=' + uaLabel + ' status=' + r.status + ' len=' + raw.length + ' ctype=' + ctype + ' head=' + subHead(raw));
+        if (!r.ok) return { err: '订阅下载失败 HTTP ' + r.status, status: r.status, raw, ua: uaLabel };
+        return { raw, status: r.status, ua: uaLabel };
+      } finally { if (t) clearTimeout(t); }
+    };
+    try {
+      return await doFetch(true);
+    } catch (e) {
+      const isAbort = /abort|timeout/i.test(str(e && (e.name + ' ' + e.message)));
+      log('sub fetch attempt ua=' + uaLabel + ' threw: ' + (e && e.message) + (isAbort ? ' (abort/timeout)' : ''));
+      if (!isAbort) {
+        // 宿主 fetch 可能不认 AbortSignal/headers 形态：无 signal 再试一次
+        try { return await doFetch(false); } catch (e2) { log('sub fetch attempt ua=' + uaLabel + ' no-signal threw: ' + (e2 && e2.message)); return { err: '订阅下载失败：' + e2.message, status: 0, ua: uaLabel }; }
+      }
+      return { err: '订阅下载失败：' + e.message, status: 0, ua: uaLabel };
+    }
+  }
+
+  // ---------- v14 DoH 兜底：本地 DNS 解析错位时直连真实 IP ----------
+  // go.zip 参考：ConfigBuilder.downloadSubscriptionRaw 普通 HttpURLConnection+UA sing-box/1.0（无 DoH）；
+  // Clash2SingboxLoader 模板 DNS 为 https 223.5.5.5（local）/ https 8.8.8.8（remote, detour select）。
+  // 真机本地 DNS 把订阅域名解析到 nginx 默认站，故订阅下载加 DoH：端点本身也 IP 直连，避免 DoH 域名再被污染。
+  const DOH_ENDPOINTS = [
+    { ip: '223.5.5.5', servername: 'dns.alidns.com', path: '/resolve', label: 'alidns' },
+    { ip: '223.6.6.6', servername: 'dns.alidns.com', path: '/resolve', label: 'alidns2' },
+    { ip: '1.1.1.1', servername: 'cloudflare-dns.com', path: '/dns-query', label: 'cloudflare' },
+    { ip: '8.8.8.8', servername: 'dns.google', path: '/resolve', label: 'google' },
+  ];
+  function httpsGetByIp(ip, servername, port, pathWithQuery, headers, timeoutMs) {
+    if (TEST.dohTransport) return TEST.dohTransport(ip, servername, port, pathWithQuery, headers);
+    return new Promise(resolve => {
+      let done = false;
+      const finish = v => { if (!done) { done = true; resolve(v); } };
+      try {
+        const req = https.request({
+          host: ip, port: port || 443, path: pathWithQuery, method: 'GET', servername,
+          headers: Object.assign({ Host: servername, 'Accept-Encoding': 'identity' }, headers || {}),
+          timeout: timeoutMs || 15000, rejectUnauthorized: true, ALPNProtocols: ['http/1.1'],
+        }, res => {
+          const chunks = []; let total = 0;
+          res.on('data', c => { total += c.length; if (total <= 8 * 1024 * 1024) chunks.push(c); });
+          res.on('end', () => finish({ status: res.statusCode, headers: res.headers, raw: Buffer.concat(chunks).toString('utf8') }));
+          res.on('error', e => finish({ err: e.message }));
+        });
+        req.on('timeout', () => { try { req.destroy(new Error('timeout')); } catch (e) {} });
+        req.on('error', e => finish({ err: e.message }));
+        req.end();
+      } catch (e) { finish({ err: e.message }); }
+    });
+  }
+  async function dohResolveA(hostname) {
+    if (/^[0-9.]+$/.test(hostname) || hostname.indexOf(':') >= 0) return [hostname];
+    const eps = (TEST.dohEndpoints && TEST.dohEndpoints.length) ? TEST.dohEndpoints : DOH_ENDPOINTS;
+    const all = [];
+    for (const ep of eps) {
+      const q = ep.path + '?name=' + encodeURIComponent(hostname) + '&type=A';
+      const r = await httpsGetByIp(ep.ip, ep.servername, ep.port || 443, q, { Accept: 'application/dns-json' }, 10000);
+      if (r.err || r.status !== 200) { log('doh ' + ep.label + ' fail host=' + hostname + ' status=' + (r.status || 0) + ' err=' + (r.err || '')); continue; }
+      try {
+        const j = JSON.parse(r.raw);
+        const ips = (j.Answer || []).filter(a => a.type === 1 && /^[0-9.]+$/.test(str(a.data))).map(a => str(a.data));
+        if (ips.length) { log('doh ' + ep.label + ' resolved ' + hostname + ' -> ' + ips.join(',')); for (const ip of ips) if (!all.includes(ip)) all.push(ip); }
+        else log('doh ' + ep.label + ' no A record host=' + hostname + ' status=' + j.Status);
+      } catch (e) { log('doh ' + ep.label + ' parse fail host=' + hostname + ' head=' + subHead(r.raw)); }
+    }
+    return all;
+  }
+  // 经 DoH 解析的 IP 直连拉订阅（跟随同 host 重定向最多 3 次）
+  async function fetchSubViaDoh(url, ua) {
+    let cur;
+    try { cur = new URL(url); } catch (e) { return { err: 'bad url' }; }
+    if (cur.protocol !== 'https:') return { err: 'doh fallback only https' };
+    for (let hop = 0; hop <= 3; hop++) {
+      const ips = await dohResolveA(cur.hostname);
+      if (!ips.length) return { err: 'DoH 解析失败 ' + cur.hostname };
+      let lastErr = '';
+      for (const ip of ips.slice(0, 4)) {
+        const port = cur.port ? Number(cur.port) : 443;
+        const r = await httpsGetByIp(ip, cur.hostname, port, cur.pathname + cur.search, ua ? { 'User-Agent': ua } : {}, 20000);
+        log('sub doh fetch ip=' + ip + ' host=' + cur.hostname + ' status=' + (r.status || 0) + ' len=' + str(r.raw).length + (r.err ? ' err=' + r.err : '') + ' head=' + subHead(r.raw || ''));
+        if (r.err) { lastErr = r.err; continue; }
+        if (r.status >= 300 && r.status < 400 && r.headers && r.headers.location) {
+          try { cur = new URL(r.headers.location, cur.toString()); } catch (e) { return { err: 'bad redirect' }; }
+          if (cur.protocol !== 'https:') return { err: 'redirect to non-https' };
+          lastErr = 'redirect'; break;
+        }
+        if (r.status !== 200) { lastErr = 'HTTP ' + r.status; continue; }
+        const probe = buildConfigFromRaw(r.raw);
+        if (probe.err) { lastErr = 'ip ' + ip + ' 响应不可解析 len=' + str(r.raw).length + ' head=' + subHead(r.raw); log('sub doh ip rejected ' + lastErr); continue; }
+        return { raw: r.raw, status: r.status, ua: (ua || '(无UA)') + '/doh:' + ip };
+      }
+      if (lastErr !== 'redirect') return { err: 'DoH 直连失败 ips=' + ips.join(',') + '：' + lastErr };
+    }
+    return { err: 'DoH 重定向过多' };
+  }
+  async function fetchSubscription() {
+    if (!settings.subUrl) return { err: '还没填订阅链接，去「订阅管理」填' };
+    log('subscription fetch', maskUrl(settings.subUrl));
+    // 尝试序列：target=singbox 补参（保留不依赖）先行，再原地址依次多 UA，任一能解析就用
+    // v17 照开源客户端：原地址原文下载先行（UA sing-box/1.0，go.zip/SFA 同款），本地解析；
+    // target=singbox 补参只是后备，不依赖服务端转换。
+    const attempts = [];
+    for (const ua of SUB_UAS) attempts.push({ url: settings.subUrl, ua, label: '原地址' });
+    try {
+      const u = new URL(settings.subUrl);
+      if (/\/sub\/?$/.test(u.pathname) && u.searchParams.has('token') && !u.searchParams.has('target')) {
+        u.searchParams.set('target', 'singbox');
+        attempts.push({ url: u.toString(), ua: 'sing-box/1.0', label: 'target=singbox' });
+      }
+    } catch (e) {}
+    let built = null;
+    const summaries = [];
+    for (const a of attempts) {
+      log('subscription try ' + a.label + ' ua=' + (a.ua || '(无UA)') + ' ' + maskUrl(a.url));
+      const f = await fetchSubRaw(a.url, a.ua);
+      if (f.err) { summaries.push(a.label + '/' + (a.ua || '无UA') + ': ' + f.err); continue; }
+      const b = buildConfigFromRaw(f.raw);
+      if (!b.err) { built = b; log('subscription parsed via ' + a.label + ' ua=' + (a.ua || '(无UA)') + ' kind=' + b.kind + ' nodes=' + b.nodeCount); break; }
+      log('subscription parse fail ' + a.label + ' ua=' + (a.ua || '(无UA)') + ': ' + b.err);
+      summaries.push(a.label + '/' + (a.ua || '无UA') + ': HTTP ' + f.status + ' len=' + str(f.raw).length + ' head=' + subHead(f.raw));
+    }
+    if (!built) {
+      // v14: 常规 fetch 全军覆没（真机 DNS 解析到 nginx 默认站）-> DoH 解析真实 IP 直连再试
+      log('subscription normal fetch failed, trying DoH fallback');
+      const dohAttempts = attempts.slice(0, 2);
+      for (const a of dohAttempts) {
+        const f = await fetchSubViaDoh(a.url, a.ua);
+        if (f.err) { summaries.push('DoH/' + a.label + ': ' + f.err); continue; }
+        const b = buildConfigFromRaw(f.raw);
+        if (!b.err) { built = b; log('subscription parsed via DoH ' + a.label + ' kind=' + b.kind + ' nodes=' + b.nodeCount); break; }
+        log('subscription DoH parse fail ' + a.label + ': ' + b.err);
+        summaries.push('DoH/' + a.label + ': HTTP ' + f.status + ' len=' + str(f.raw).length + ' head=' + subHead(f.raw));
+      }
+    }
+    if (!built) {
+      const err = '订阅认不出/下载失败，已试 ' + attempts.length + ' 种 UA 形态+DoH 直连：' + summaries.join(' | ');
+      log('subscription build fail', err);
+      clearOldConfig('subscription update failed, no old fallback');
+      await saveSettings();
+      return { err };
+    }
+    if (!execDirResolved && !TEST.binOverride) { const ex = findExistingBinary(); if (ex) await resolveExecDir(ex); }
+    if (!TEST.skipZashboard) { const zb = await ensureZashboard(false); if (zb.ok && built.cfg.experimental && built.cfg.experimental.clash_api) built.cfg.experimental.clash_api.external_ui = uiDir(); }
+    // v18 check 门控：走 runCheckGate（内部 exec 目录+linker、权限重试）；权限类失败不拦截写盘，配置类失败兼容降级再 check
+    try {
+      const binFile = TEST.binOverride || findExistingBinary();
+      if (binFile && spawnFn) {
+        let gate = await runCheckGate(built.cfg, 'subscription config');
+        if (!gate.ok && !gate.skipped && gate.permission) {
+          log('subscription config check permission error (binary not executable here, not config error), write config anyway; start will re-probe exec dir');
+        } else if (!gate.ok && !gate.skipped) {
+          const compat = JSON.parse(JSON.stringify(built.cfg));
+          if (compat.route) delete compat.route.default_domain_resolver;
+          for (const o of compat.outbounds || []) { delete o.interrupt_exist_connections; delete o.domain_resolver; }
+          if (compat.experimental && compat.experimental.clash_api) { delete compat.experimental.clash_api.default_mode; }
+          gate = await runCheckGate(compat, 'subscription config compat');
+          if (gate.ok) built.cfg = compat;
+          else if (gate.permission) { built.cfg = compat; log('subscription config compat check permission error, write compat config anyway'); }
+          else { clearOldConfig('subscription config check failed'); await saveSettings(); return { err: '订阅配置 sing-box check 未通过（配置错误）：' + str(gate.out).slice(-300) }; }
+        }
+      } else log('subscription config check skipped (no binary yet), start will check');
+    } catch (e) { log('subscription config check gate error (continue)', e.message); }
+    fs.writeFileSync(configPath(), JSON.stringify(built.cfg, null, 2));
+    clearSelectorCache('subscription update');
+    settings.subKind = built.kind; settings.subNodeCount = built.nodeCount; settings.subUpdatedAt = Date.now(); settings.configSubUrl = settings.subUrl;
+    await saveSettings();
+    log('subscription ok kind=' + built.kind + ' nodes=' + built.nodeCount + ' config=' + configPath());
+    return { ok: true, kind: built.kind, nodeCount: built.nodeCount };
+  }
+
+  async function startKernel(opts) {
+    const reason = (opts && opts.reason) || 'manual';
+    if (opts && opts.manual) { if (settings.manualStop) { settings.manualStop = false; await saveSettings(); log('manual start: manualStop cleared'); } }
+    if (startInFlight) return { ok: false, err: '启动进行中', busy: true };
+    if (proc && proc.exitCode == null) return { ok: true, already: true };
+    if (await portOpen(settings.mixedPort, 300)) {
+      if (syncRouteInConfig()) { log('running kernel config route was DIRECT, restarting to apply'); clearSelectorCache('route fix restart'); await stopKernel({ manual: false }); settings.manualStop = false; await saveSettings(); }
+      else { procState = 'running'; if (!settings.desiredRunning) { settings.desiredRunning = true; saveSettings().catch(() => {}); } log('kernel already listening mixed=' + settings.mixedPort + ' reason=' + reason + ' (adopt, pid=' + (settings.kernelPid || 0) + ')'); ensureSelectionNotDirect('adopt').catch(()=>{}); return { ok: true, already: true, adopted: true }; } }
+    startInFlight = true;
+    try { return await startKernelInner(reason); } finally { startInFlight = false; }
+  }
+  async function startKernelInner(reason) {
+    procError = '';
+    const probe = probeSpawn();
+    if (!probe.ok) {
+      procState = 'external-only';
+      procError = probe.detail + '；本包拉不起 sing-box 二进制，请用外部 sing-box/代理 App 在 ' + settings.mixedPort + ' 端口开 mixed 代理，站点代理照样可用';
+      log('start refused (spawn stub)', procError);
+      return { ok: false, err: procError, externalOnly: true };
+    }
+    if (!settings.subUrl) {
+      procError = '还没填订阅链接，先去「订阅管理」填链接并更新订阅';
+      log('start refused', procError);
+      return { ok: false, err: procError };
+    }
+    procState = 'starting';
+    const bin = await ensureBinary(false);
+    if (!bin.ok) { procState = 'stopped'; procError = bin.err; return { ok: false, err: bin.err }; }
+    if (!hasValidConfig()) {
+      log('start: no valid config for current subscription, fetching');
+      const sub = await fetchSubscription();
+      if (sub.err) { procState = 'stopped'; procError = '无有效订阅配置，先到「订阅管理」更新订阅。' + sub.err; log('start refused no valid config', procError); return { ok: false, err: procError }; }
+    } else log('start: valid config for current subscription nodes=' + settings.subNodeCount + ', skip refetch');
+    if (!fs.existsSync(configPath())) {
+      // config 在其它候选目录（执行目录切换后）：搬到当前 workDir
+      const srcDir = configDirs().find(d => fs.existsSync(pathM.join(d, 'config.json')));
+      if (srcDir) { try { fs.copyFileSync(pathM.join(srcDir, 'config.json'), configPath()); log('config copied ' + srcDir + ' -> ' + workDir()); } catch (e) { log('config copy fail', e.message); } }
+    }
+    if (syncRouteInConfig()) clearSelectorCache('route fix on start');
+    let check = await runOnce(['check', '-c', configPath()], 30000);
+    log('sing-box check code=' + check.code + (check.code === 0 ? '' : ' out=' + check.out.slice(-500)));
+    if (check.code !== 0 && isExecPermissionError(check.out)) {
+      log('check hit noexec/permission, re-probe exec dirs excluding ' + workDir());
+      const badDir = workDir(); const src = findExistingBinary() || binPath();
+      execDirResolved = '';
+      const chosen = await resolveExecDir(src, [badDir]);
+      if (chosen) {
+        try { fs.copyFileSync(pathM.join(badDir, 'config.json'), configPath()); } catch (e) {}
+        check = await runOnce(['check', '-c', configPath()], 30000);
+        log('sing-box check retry code=' + check.code + (check.code === 0 ? '' : ' out=' + check.out.slice(-500)));
+      }
+    }
+    if (check.code !== 0) { procState = 'stopped'; procError = (isExecPermissionError(check.out) ? 'sing-box 二进制执行权限错误（外部存储 noexec，非配置错误）：' : 'sing-box check 未通过（配置错误）：') + check.out.slice(-300) + (execDirError ? '；' + execDirError : ''); return { ok: false, err: procError }; }
+    const linker = TEST.binOverride ? '' : linkerPath();
+    const cmd = linker || binPath();
+    const argv = linker ? [binPath(), 'run', '-c', configPath()] : ['run', '-c', configPath()];
+    log('kernel spawn detached reason=' + reason, cmd, argv.join(' '));
+    let logFd = null;
+    try { const lp = kernelLogPath(); try { if (fs.statSync(lp).size > 2 * 1024 * 1024) fs.truncateSync(lp, 0); } catch (e) {} logFd = fs.openSync(lp, 'a'); fs.writeSync(logFd, '\n[singbox] kernel spawn ' + new Date().toISOString() + ' reason=' + reason + '\n'); } catch (e) { log('kernel log file open fail', e.message); }
+    try { proc = spawnFn(cmd, argv, { cwd: workDir(), detached: true, stdio: ['ignore', logFd == null ? 'ignore' : logFd, logFd == null ? 'ignore' : logFd] }); }
+    catch (e) { procState = 'stopped'; procError = '启动失败：' + e.message; if (logFd != null) try { fs.closeSync(logFd); } catch (e2) {} return { ok: false, err: procError }; }
+    if (logFd != null) try { fs.closeSync(logFd); } catch (e) {}
+    procStartedAt = Date.now();
+    settings.kernelPid = proc.pid || 0; saveSettings().catch(() => {});
+    log('kernel detached pid=' + proc.pid + ' log=' + kernelLogPath());
+    try { proc.unref(); } catch (e) {}
+    proc.on('error', e => { log('kernel error', e.message); procError = e.message; });
+    proc.on('close', code => { log('kernel exited code=' + code + ' manualStop=' + !!settings.manualStop); if (procState === 'running' || procState === 'starting') procState = 'stopped'; proc = null; });
+    for (let i = 0; i < 80; i++) {
+      if (await portOpen(settings.mixedPort, 300)) { procState = 'running'; settings.desiredRunning = true; saveSettings().catch(() => {}); log('kernel ready mixed=' + settings.mixedPort + ' clash=' + settings.clashPort + ' SOCKS5/HTTP 127.0.0.1:' + settings.mixedPort + ' 无账号密码'); ensureSelectionNotDirect('kernel-ready').catch(()=>{}); return { ok: true }; }
+      if (!proc) break;
+      await sleep(150);
+    }
+    procError = 'sing-box 启动后 ' + settings.mixedPort + ' 端口未就绪（看日志尾部）';
+    log('kernel ready timeout');
+    return { ok: false, err: procError };
+  }
+  function killKernelPid(pid, sig) {
+    if (!pid) return;
+    try { process.kill(-pid, sig); return; } catch (e) {}
+    try { process.kill(pid, sig); } catch (e) {}
+  }
+  async function stopKernel(opts) {
+    const manual = !opts || opts.manual !== false;
+    if (manual) { settings.desiredRunning = false; settings.manualStop = true; await saveSettings(); log('manual stop: manualStop=true persisted, watchdog will not revive'); }
+    const pid = (proc && proc.pid) || settings.kernelPid || 0;
+    if (!proc && !pidAlive(pid)) { procState = 'stopped'; settings.kernelPid = 0; await saveSettings(); return { ok: true, already: true, manualStop: !!settings.manualStop }; }
+    procState = 'stopping';
+    log('kernel stopping pid=' + pid + ' manual=' + manual);
+    killKernelPid(pid, 'SIGTERM');
+    for (let i = 0; i < 30 && (proc || pidAlive(pid)); i++) await sleep(100);
+    if (proc || pidAlive(pid)) { killKernelPid(pid, 'SIGKILL'); await sleep(200); }
+    proc = null; procState = 'stopped'; settings.kernelPid = 0; await saveSettings();
+    log('kernel stopped manualStop=' + !!settings.manualStop);
+    return { ok: true, manualStop: !!settings.manualStop };
+  }
+  // ---------- watchdog 保活 ----------
+  async function watchdogTick() {
+    try {
+      if (settings.manualStop) return { action: 'skip-manual-stop' };
+      if (!settings.autoStart && !settings.desiredRunning) return { action: 'skip-not-desired' };
+      if (!hasValidConfig()) return { action: 'skip-no-valid-config' };
+      if (reloadInFlight) return { action: 'skip-binary-reload' };
+      if (startInFlight || procState === 'starting' || procState === 'stopping') return { action: 'skip-busy' };
+      if (await portOpen(settings.mixedPort, 400)) { if (watchdogFails) log('watchdog: mixed port back, fails reset'); watchdogFails = 0; watchdogNextAt = 0; if (procState !== 'running') procState = 'running'; return { action: 'alive' }; }
+      const now = Date.now();
+      if (now < watchdogNextAt) return { action: 'backoff', nextAt: watchdogNextAt };
+      const reason = proc ? 'proc-present-but-port-closed' : 'port-closed(kernel exited or host restarted)';
+      lastReviveReason = reason;
+      log('watchdog revive: mixed ' + settings.mixedPort + ' not listening, reason=' + reason + ' fails=' + watchdogFails);
+      const r = await startKernel({ reason: 'watchdog:' + reason });
+      if (r.ok) { watchdogFails = 0; watchdogNextAt = 0; log('watchdog revive ok'); return { action: 'revived', r }; }
+      watchdogFails++;
+      const delay = Math.min(5 * 60 * 1000, 15000 * Math.pow(2, watchdogFails - 1));
+      watchdogNextAt = Date.now() + delay;
+      log('watchdog revive fail err=' + (r.err || '') + ' next retry in ' + delay + 'ms');
+      return { action: 'revive-fail', r, nextAt: watchdogNextAt };
+    } catch (e) { log('watchdog tick fail', e.message); return { action: 'error', err: e.message }; }
+  }
+  function startWatchdog() {
+    if (watchdogTimer) return;
+    const iv = TEST.watchdogMs || 15000;
+    watchdogTimer = setInterval(() => { watchdogTick(); }, iv);
+    try { watchdogTimer.unref(); } catch (e) {}
+    log('watchdog started interval=' + iv + 'ms manualStop=' + !!settings.manualStop);
+  }
+
+  // ---------- 站点代理：经 mixed 1080 的 HTTP CONNECT 隧道 ----------
+  const origFetch = globalThis.fetch;
+  function siteProxyOn(site) { return !!(settings.sites && settings.sites[site]); }
+  function isPikpakHost(host) { return /(^|\.)mypikpak\.(com|net)$/i.test(host || ''); }
+  const EXCLUDE_KEYS = new Set(['baseset', 'webpage']);
+  let siteRegistry = [];
+  function captureRegistry(list) {
+    if (!Array.isArray(list)) return siteRegistry;
+    const seen = new Set(); const out = [];
+    for (const sp of list) {
+      const m = sp && sp.meta; if (!m || !m.key || seen.has(m.key)) continue;
+      seen.add(m.key);
+      out.push({ key: str(m.key), name: str(m.name || m.key), type: m.type });
+    }
+    if (out.length) { siteRegistry = out; log('site registry captured total=' + out.length + ' listed=' + out.filter(x => !EXCLUDE_KEYS.has(x.key)).length + ' excluded=' + out.filter(x => EXCLUDE_KEYS.has(x.key)).length); }
+    return siteRegistry;
+  }
+  function listedSites(q) {
+    const kw = str(q || '').trim().toLowerCase();
+    return siteRegistry.filter(x => !EXCLUDE_KEYS.has(x.key))
+      .filter(x => !kw || x.name.toLowerCase().includes(kw) || x.key.toLowerCase().includes(kw))
+      .map(x => ({ key: x.key, name: x.name, type: x.type, on: siteProxyOn(x.key) }));
+  }
+  function connectTunnel(host, port) {
+    return new Promise((resolve, reject) => {
+      const s = net.connect({ host: '127.0.0.1', port: settings.mixedPort });
+      let buf = Buffer.alloc(0), done = false;
+      const t = setTimeout(() => { if (!done) { done = true; s.destroy(); reject(new Error('代理 CONNECT 超时（' + settings.mixedPort + ' 端口有 sing-box 在跑么）')); } }, 15000);
+      s.once('error', e => { if (!done) { done = true; clearTimeout(t); reject(new Error('连不上本地代理 127.0.0.1:' + settings.mixedPort + '：' + e.message)); } });
+      s.once('connect', () => { s.write('CONNECT ' + host + ':' + port + ' HTTP/1.1\r\nHost: ' + host + ':' + port + '\r\nProxy-Connection: keep-alive\r\n\r\n'); });
+      s.on('data', function onData(d) {
+        buf = Buffer.concat([buf, d]);
+        const idx = buf.indexOf('\r\n\r\n');
+        if (idx < 0) return;
+        const head = buf.subarray(0, idx).toString('utf8');
+        const m = head.match(/^HTTP\/1\.[01] (\d+)/);
+        s.removeListener('data', onData);
+        clearTimeout(t);
+        if (done) return;
+        done = true;
+        if (!m || Number(m[1]) !== 200) { s.destroy(); return reject(new Error('代理 CONNECT 被拒：' + head.split('\r\n')[0])); }
+        const rest = buf.subarray(idx + 4);
+        if (rest.length) s.unshift(rest);
+        resolve(s);
+      });
+    });
+  }
+  async function proxiedSocket(url) {
+    const u = new URL(url);
+    const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+    const raw = await connectTunnel(u.hostname, port);
+    if (u.protocol !== 'https:') return { socket: raw, u };
+    const secure = tls.connect({ socket: raw, servername: u.hostname, ALPNProtocols: ['http/1.1'] });
+    await new Promise((resolve, reject) => { secure.once('secureConnect', resolve); secure.once('error', reject); });
+    return { socket: secure, u };
+  }
+  function parseHttpHead(buf) {
+    const idx = buf.indexOf('\r\n\r\n');
+    if (idx < 0) return null;
+    const lines = buf.subarray(0, idx).toString('utf8').split('\r\n');
+    const status = Number((lines[0].match(/^HTTP\/1\.[01] (\d+)/) || [])[1] || 502);
+    const headers = {};
+    for (const line of lines.slice(1)) { const i = line.indexOf(':'); if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim(); }
+    return { status, headers, rest: buf.subarray(idx + 4) };
+  }
+  async function proxiedFetch(url, opts) {
+    opts = opts || {};
+    if (url && typeof url === 'object' && url.url) { // Request 对象
+      const rq = url;
+      const hdrs = {}; try { rq.headers.forEach((v, k) => { hdrs[k] = v; }); } catch (e) {}
+      let rbody = opts.body;
+      if (rbody == null && rq.method && !['GET', 'HEAD'].includes(rq.method)) { try { rbody = await rq.clone().text(); } catch (e) {} }
+      opts = Object.assign({ method: rq.method, headers: hdrs, body: rbody }, opts);
+      url = rq.url;
+    }
+    const { socket, u } = await proxiedSocket(url);
+    const method = str(opts.method || 'GET').toUpperCase();
+    const headers = {};
+    const oh = opts.headers || {};
+    if (typeof oh.forEach === 'function' && !Array.isArray(oh)) oh.forEach((v, k) => { headers[k] = v; });
+    else if (Array.isArray(oh)) for (const [k, v] of oh) headers[k] = v;
+    else Object.assign(headers, oh);
+    const has = k => Object.keys(headers).some(x => x.toLowerCase() === k);
+    if (!has('host')) headers.Host = u.host;
+    if (!has('connection')) headers.Connection = 'close';
+    let body = opts.body;
+    if (body && typeof body === 'object' && typeof body.arrayBuffer === 'function' && !Buffer.isBuffer(body)) body = Buffer.from(await body.arrayBuffer());
+    else if (body instanceof ArrayBuffer) body = Buffer.from(body);
+    else if (body && ArrayBuffer.isView(body)) body = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+    else if (body && typeof body !== 'string' && !Buffer.isBuffer(body)) body = String(body);
+    if (body && !has('content-length')) headers['Content-Length'] = Buffer.isBuffer(body) ? body.length : Buffer.byteLength(body);
+    let req = method + ' ' + (u.pathname + u.search) + ' HTTP/1.1\r\n';
+    for (const [k, v] of Object.entries(headers)) req += k + ': ' + v + '\r\n';
+    req += '\r\n';
+    socket.write(req);
+    if (body) socket.write(body);
+    const chunks = [];
+    await new Promise((resolve, reject) => {
+      socket.on('data', d => chunks.push(d));
+      socket.once('end', resolve);
+      socket.once('close', resolve);
+      socket.once('error', reject);
+      if (opts.signal) opts.signal.addEventListener('abort', () => { socket.destroy(); reject(new Error('aborted')); }, { once: true });
+    });
+    const all = Buffer.concat(chunks);
+    const head = parseHttpHead(all);
+    if (!head) throw new Error('代理响应解析失败');
+    let payload = head.rest;
+    if (/chunked/i.test(head.headers['transfer-encoding'] || '')) {
+      const parts = []; let off = 0;
+      while (off < payload.length) {
+        const eol = payload.indexOf('\r\n', off); if (eol < 0) break;
+        const n = parseInt(payload.toString('utf8', off, eol).trim(), 16);
+        if (!n) break;
+        parts.push(payload.subarray(eol + 2, eol + 2 + n));
+        off = eol + 2 + n + 2;
+      }
+      payload = Buffer.concat(parts);
+    }
+    log('proxied fetch', method, u.host, 'status=' + head.status, 'bytes=' + payload.length);
+    return new Response(payload, { status: head.status, headers: head.headers });
+  }
+  function installFetchWrap() {
+    if (globalThis.__SINGBOX_FETCH_WRAPPED) return;
+    globalThis.__SINGBOX_FETCH_WRAPPED = true;
+    globalThis.fetch = function (input, opts) {
+      try {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (url && /^https?:\/\//.test(url)) {
+          const host = new URL(url).hostname;
+          const uport = Number(new URL(url).port) || (url.startsWith('https:') ? 443 : 80);
+          const local = (host === '127.0.0.1' || host === 'localhost' || host === '::1') && [settings.adminPort, settings.mixedPort, settings.clashPort].includes(uport);
+          const ctx = siteCtx.getStore();
+          const key = ctx && ctx.key;
+          const viaCtx = !local && key && siteProxyOn(key);
+          // v25: PikPak 登录/保存验证在控制台 wlt 路由里跑（无站源上下文，或上下文为 baseset），
+          // 只要 pikpak 开关开，mypikpak 域名一律走 mixed 代理；开关关直连。
+          const pikpakHost = isPikpakHost(host);
+          const viaPikpak = !local && pikpakHost && siteProxyOn('pikpak');
+          const isPikpakLogin = pikpakHost && /\/v1\/(auth|shield)\//.test(new URL(url).pathname);
+          if (viaCtx || viaPikpak) {
+            if (isPikpakLogin) log('pikpak login via proxy host=' + host + ' mixed=127.0.0.1:' + settings.mixedPort);
+            log('site fetch via singbox site=' + (viaPikpak ? 'pikpak' : key) + ' host=' + host);
+            return proxiedFetch(input, opts).catch(e => { log('proxied fetch fail site=' + (viaPikpak ? 'pikpak' : key) + ', fallback direct', e.message); if (isPikpakLogin) log('pikpak login via direct (proxy fallback) host=' + host); return origFetch(input, opts); });
+          }
+          if (isPikpakLogin) log('pikpak login via direct host=' + host + ' (pikpak site proxy off)');
+        }
+      } catch (e) {}
+      return origFetch(input, opts);
+    };
+    log('global fetch wrapped (per-site proxy via AsyncLocalStorage, default off)');
+  }
+  // 播放直链转发：GET /forward?u=<base64url>&ua=&ref= ，透传 Range
+  async function handleForward(req, res, u) {
+    const target = Buffer.from(str(u.searchParams.get('u')), 'base64url').toString('utf8');
+    if (!/^https?:\/\//.test(target)) { res.writeHead(400); return res.end('bad target'); }
+    const tu = new URL(target);
+    log('forward play', tu.host, 'range=' + str(req.headers.range || '-'));
+    try {
+      const { socket } = await proxiedSocket(target);
+      const headers = { Host: tu.host, Connection: 'close' };
+      if (req.headers.range) headers.Range = req.headers.range;
+      const ua = u.searchParams.get('ua'); if (ua) headers['User-Agent'] = ua;
+      const ref = u.searchParams.get('ref'); if (ref) headers.Referer = ref;
+      let reqText = 'GET ' + tu.pathname + tu.search + ' HTTP/1.1\r\n';
+      for (const [k, v] of Object.entries(headers)) reqText += k + ': ' + v + '\r\n';
+      reqText += '\r\n';
+      socket.write(reqText);
+      let buf = Buffer.alloc(0), headDone = false;
+      socket.on('data', d => {
+        if (headDone) { res.write(d); return; }
+        buf = Buffer.concat([buf, d]);
+        const head = parseHttpHead(buf);
+        if (!head) return;
+        headDone = true;
+        const out = {};
+        for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition']) if (head.headers[k]) out[k] = head.headers[k];
+        if (!out['accept-ranges']) out['accept-ranges'] = 'bytes';
+        res.writeHead(head.status, out);
+        log('forward response status=' + head.status + ' len=' + (head.headers['content-length'] || '-'));
+        if (head.rest.length) res.write(head.rest);
+      });
+      socket.once('end', () => { try { res.end(); } catch (e) {} });
+      socket.once('error', e => { log('forward socket error', e.message); try { if (!res.headersSent) res.writeHead(502); res.end(); } catch (e2) {} });
+      req.once('close', () => { try { socket.destroy(); } catch (e) {} });
+    } catch (e) {
+      log('forward fail', e.message);
+      if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('singbox forward fail: ' + e.message);
+    }
+  }
+  function forwardUrlFor(link, header) {
+    const q = new URLSearchParams({ u: Buffer.from(link, 'utf8').toString('base64url') });
+    if (header && header['User-Agent']) q.set('ua', header['User-Agent']);
+    if (header && header.Referer) q.set('ref', header.Referer);
+    return 'http://127.0.0.1:' + settings.adminPort + '/forward?' + q.toString();
+  }
+
+
+  // ---------- 面板：zashboard（照 go.zip ZashboardManager）+ 内置简易面板回退 ----------
+  function uiDir() { return pathM.join(workDir(), 'ui'); }
+  function zashboardReady() {
+    try {
+      if (!fs.existsSync(pathM.join(uiDir(), 'index.html'))) return false;
+      const assets = pathM.join(uiDir(), 'assets');
+      return fs.existsSync(assets) && fs.readdirSync(assets).length > 0;
+    } catch (e) { return false; }
+  }
+  function zashboardUrl() { return 'http://127.0.0.1:' + settings.clashPort + '/ui'; }
+  // 极简 zip 解压（store/deflate，剥 dist/ 前缀，防路径穿越）
+  function extractZip(buf, destDir) {
+    let eocd = -1;
+    for (let i = buf.length - 22; i >= 0 && i > buf.length - 65558; i--) { if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; } }
+    if (eocd < 0) throw new Error('不是 zip 文件');
+    const count = buf.readUInt16LE(eocd + 10);
+    let off = buf.readUInt32LE(eocd + 16);
+    let files = 0;
+    for (let n = 0; n < count; n++) {
+      if (buf.readUInt32LE(off) !== 0x02014b50) throw new Error('zip 中央目录损坏');
+      const method = buf.readUInt16LE(off + 10);
+      const compSize = buf.readUInt32LE(off + 20);
+      const nameLen = buf.readUInt16LE(off + 28), extraLen = buf.readUInt16LE(off + 30), commentLen = buf.readUInt16LE(off + 32);
+      const localOff = buf.readUInt32LE(off + 42);
+      let name = buf.toString('utf8', off + 46, off + 46 + nameLen);
+      off += 46 + nameLen + extraLen + commentLen;
+      if (name.startsWith('dist/')) name = name.slice(5);
+      if (!name || name.endsWith('/')) continue;
+      const dest = pathM.resolve(destDir, name);
+      if (!dest.startsWith(pathM.resolve(destDir) + pathM.sep)) { log('zip entry skipped (path traversal)', name); continue; }
+      const lNameLen = buf.readUInt16LE(localOff + 26), lExtraLen = buf.readUInt16LE(localOff + 28);
+      const dataStart = localOff + 30 + lNameLen + lExtraLen;
+      const comp = buf.subarray(dataStart, dataStart + compSize);
+      let data;
+      if (method === 0) data = Buffer.from(comp);
+      else if (method === 8) data = zlib.inflateRawSync(comp);
+      else throw new Error('zip 压缩方式不支持 method=' + method);
+      fs.mkdirSync(pathM.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, data);
+      files++;
+    }
+    return files;
+  }
+  const ZASHBOARD_MIRRORS = ['https://ghfast.top/https://github.com/', 'https://gh-proxy.com/https://github.com/', 'https://ghproxy.net/https://github.com/', 'https://gh.ddlc.top/https://github.com/', 'https://cdn.gh-proxy.org/https://github.com/', 'https://gh-proxy.org/https://github.com/'];
+  const ZASHBOARD_REPO_PATH = 'Zephyruso/zashboard/releases/latest/download/dist.zip';
+  let zashboardInFlight = null;
+  async function ensureZashboard(force) {
+    if (!force && zashboardReady()) return { ok: true, cached: true, dir: uiDir() };
+    if (zashboardInFlight) return zashboardInFlight;
+    zashboardInFlight = (async () => {
+      const sources = TEST.zashboardSources || (TEST.zashboardUrl ? [TEST.zashboardUrl] : ZASHBOARD_MIRRORS.map(m => m + ZASHBOARD_REPO_PATH).concat(['https://github.com/' + ZASHBOARD_REPO_PATH]));
+      let lastErr = '';
+      for (const url of sources) {
+        try {
+          log('zashboard download try', maskUrl(url));
+          const buf = await downloadToBuffer(url, 60000);
+          const tmp = uiDir() + '.tmp';
+          try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+          fs.mkdirSync(tmp, { recursive: true });
+          const files = extractZip(buf, tmp);
+          if (!fs.existsSync(pathM.join(tmp, 'index.html'))) throw new Error('解压后缺少 index.html files=' + files);
+          try { fs.rmSync(uiDir(), { recursive: true, force: true }); } catch (e) {}
+          fs.renameSync(tmp, uiDir());
+          log('zashboard ready dir=' + uiDir() + ' files=' + files + ' src=' + maskUrl(url));
+          return { ok: true, dir: uiDir(), files };
+        } catch (e) { lastErr = e.message; log('zashboard download fail', maskUrl(url), e.message); }
+      }
+      log('zashboard all sources failed, fallback builtin panel:', lastErr);
+      return { ok: false, err: 'zashboard 下载失败（' + lastErr + '），已回退内置面板' };
+    })();
+    try { return await zashboardInFlight; } finally { zashboardInFlight = null; }
+  }
+  // config.json 的 external_ui 与当前 ui/ 对齐；返回是否改动
+  function syncExternalUiInConfig() {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+      cfg.experimental = cfg.experimental || {};
+      cfg.experimental.clash_api = cfg.experimental.clash_api || {};
+      const want = zashboardReady() ? uiDir() : undefined;
+      if (cfg.experimental.clash_api.external_ui === want) return false;
+      if (want) cfg.experimental.clash_api.external_ui = want; else delete cfg.experimental.clash_api.external_ui;
+      fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2));
+      log('config external_ui synced ->', want || '(none)');
+      return true;
+    } catch (e) { log('config external_ui sync fail', e.message); return false; }
+  }
+  // 打开面板：zashboard 优先（必要时补下载+改 config+重启内核使 external_ui 生效），失败/未启动回退内置 /panel
+  async function openPanel() {
+    await ensureSelectionNotDirect('open-panel');
+    const st = await status();
+    if (!st.running || !st.clashOpen) { log('open panel: kernel not running by us (external=' + st.external + ' clashOpen=' + st.clashOpen + '), builtin panel'); return { ok: true, mode: 'builtin', url: '/panel', note: 'sing-box 未启动，先启动再打开面板选节点' }; }
+    const zb = await ensureZashboard(false);
+    if (!zb.ok) return { ok: true, mode: 'builtin', url: '/panel', note: zb.err };
+    const changed = syncExternalUiInConfig();
+    if (changed && st.running) {
+      log('open panel: external_ui changed, restarting kernel to serve zashboard');
+      await stopKernel({ manual: false });
+      settings.manualStop = false; await saveSettings();
+      const r = await startKernel({ manual: true, reason: 'panel-external-ui' });
+      if (!r.ok) return { ok: true, mode: 'builtin', url: '/panel', note: '内核重启失败（' + (r.err || '') + '），已回退内置面板' };
+    }
+    if (await portOpen(settings.clashPort, 800)) { log('open panel: zashboard', zashboardUrl()); return { ok: true, mode: 'zashboard', url: zashboardUrl() }; }
+    return { ok: true, mode: 'builtin', url: '/panel', note: 'clash_api 未监听，已回退内置面板' };
+  }
+  // ---------- 内置面板数据（经 clash_api） ----------
+  function clashRequest(path, opts) {
+    opts = opts || {};
+    return new Promise((resolve, reject) => {
+      const body = opts.body ? JSON.stringify(opts.body) : null;
+      const req = http.request({ host: '127.0.0.1', port: settings.clashPort, path, method: opts.method || 'GET', headers: body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}, timeout: opts.timeout || 8000 }, res => {
+        const ch = [];
+        res.on('data', c => { ch.push(c); if (opts.firstLine) { const t = Buffer.concat(ch).toString('utf8'); const i = t.indexOf('\n'); if (i >= 0) { req.destroy(); resolve({ status: res.statusCode, text: t.slice(0, i) }); } } });
+        res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(ch).toString('utf8') }));
+      });
+      req.on('timeout', () => { req.destroy(); reject(new Error('clash_api 超时')); });
+      req.on('error', e => reject(new Error('clash_api 连不上（sing-box 启动了么）：' + e.message)));
+      if (body) req.write(body);
+      req.end();
+    });
+  }
+  async function clashJson(path, opts) {
+    const r = await clashRequest(path, opts);
+    let j = null; try { j = JSON.parse(r.text); } catch (e) {}
+    return { status: r.status, json: j, text: r.text };
+  }
+  async function panelProxies() {
+    const r = await clashJson('/proxies');
+    if (!r.json || !r.json.proxies) throw new Error('clash_api /proxies 响应异常 HTTP ' + r.status);
+    const all = r.json.proxies;
+    const groupTypes = ['Selector', 'URLTest', 'Fallback', 'LoadBalance'];
+    const groups = [], nodes = {};
+    for (const [name, p] of Object.entries(all)) {
+      if (!p) continue;
+      const hist = Array.isArray(p.history) && p.history.length ? p.history[p.history.length - 1] : null;
+      nodes[name] = { name, type: p.type || '', delay: hist && typeof hist.delay === 'number' ? hist.delay : null, alive: p.alive !== false };
+      if (groupTypes.includes(p.type) && Array.isArray(p.all)) groups.push({ name, type: p.type, now: p.now || '', all: p.all });
+    }
+    return { groups, nodes };
+  }
+  async function panelInfo() {
+    await ensureSelectionNotDirect('panel-info');
+    const st = await status();
+    const info = { running: st.running, external: st.external, clashOpen: st.clashOpen, clashPort: settings.clashPort, zashboardReady: zashboardReady(), zashboardUrl: zashboardUrl(), traffic: null, connections: null };
+    if (st.clashOpen) {
+      try { const t = await clashRequest('/traffic', { firstLine: true, timeout: 4000 }); info.traffic = JSON.parse(t.text); } catch (e) { log('panel traffic fail', e.message); }
+      try { const c = await clashJson('/connections', { timeout: 4000 }); if (c.json) info.connections = { count: Array.isArray(c.json.connections) ? c.json.connections.length : 0, uploadTotal: c.json.uploadTotal || 0, downloadTotal: c.json.downloadTotal || 0 }; } catch (e) { log('panel connections fail', e.message); }
+    }
+    return info;
+  }
+
+  // ---------- 管理台 UI（照 IPTV admin.html：--ui-* 变量/header/tabs/主题切换/重启服务） ----------
+  function adminHtml() {
+    return `<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>SingBox 服务</title>
+<script>
+(function(){var media=window.matchMedia?window.matchMedia('(prefers-color-scheme: dark)'):null;
+function readPref(){try{var v=localStorage.getItem('iptv-theme');if(v==='light'||v==='dark')return v;}catch(e){}return 'system';}
+function apply(){var pref=readPref();var dark=pref==='dark'||(pref==='system'&&!!(media&&media.matches));
+document.documentElement.setAttribute('data-theme',dark?'dark':'light');
+var b=document.querySelectorAll('[data-theme-choice]');for(var i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',String(b[i].getAttribute('data-theme-choice')===pref));}
+apply();document.addEventListener('DOMContentLoaded',apply);
+document.addEventListener('click',function(e){var btn=e.target.closest&&e.target.closest('[data-theme-choice]');if(!btn)return;
+var pref=btn.getAttribute('data-theme-choice');
+try{if(pref==='light'||pref==='dark')localStorage.setItem('iptv-theme',pref);else localStorage.removeItem('iptv-theme');}catch(err){}
+apply();});})();
+</script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{color-scheme:light;--ui-bg:#fff;--ui-surface:#fff;--ui-surface-soft:#f6f6f4;--ui-surface-strong:#eeefec;--ui-line:#e8e9e5;--ui-line-strong:#d5d8d2;--ui-text:#191b19;--ui-text-secondary:#565c57;--ui-muted:#747b75;--ui-ink:#191b19;--ui-ink-hover:#343a35;--ui-selected-bg:#303330;--ui-selected-hover:#414541;--ui-selected-text:#fff;--ui-accent:#28714f;--ui-accent-hover:#205b40;--ui-accent-fill:#e0efe5;--ui-success:#147b58;--ui-success-soft:#eaf9f2;--ui-warning:#a26708;--ui-warning-soft:#fff7e8;--ui-danger:#bc3443;--ui-danger-soft:#fff0f1;--ui-radius-panel:24px;--ui-radius-card:18px;--ui-radius-control:10px;--ui-on-ink:#fff;--ui-subtle:#8b908c}
+:root[data-theme="dark"]{color-scheme:dark;--ui-bg:#131513;--ui-surface:#131513;--ui-surface-soft:#1c1f1c;--ui-surface-strong:#262a26;--ui-line:#2b2f2b;--ui-line-strong:#3b403b;--ui-text:#e6e9e5;--ui-text-secondary:#b2b8b3;--ui-muted:#8e958f;--ui-subtle:#7f8680;--ui-ink:#e6e9e5;--ui-ink-hover:#c9cfca;--ui-on-ink:#131513;--ui-selected-bg:#e6e9e5;--ui-selected-hover:#cdd3ce;--ui-selected-text:#131513;--ui-accent:#4fb886;--ui-accent-hover:#72cca0;--ui-accent-fill:rgba(79,184,134,.18);--ui-success:#46c090;--ui-success-soft:rgba(70,192,144,.12);--ui-warning:#e3a640;--ui-warning-soft:rgba(227,166,64,.12);--ui-danger:#f06b76;--ui-danger-soft:rgba(240,107,118,.12)}
+html{background:var(--ui-bg)}
+body{min-height:100vh;padding:0 32px 24px;background:var(--ui-bg);color:var(--ui-text);-webkit-font-smoothing:antialiased;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Segoe UI",sans-serif;font-size:15px;line-height:1.55}
+button,input,select,textarea{font:inherit}
+.container{max-width:1720px;margin:0 auto}
+.header-shell{position:sticky;top:0;z-index:100;margin-bottom:26px;background:var(--ui-bg)}
+.header{padding:18px 0;border-bottom:1px solid var(--ui-line);background:var(--ui-surface)}
+.tabs{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);min-height:40px;gap:32px;align-items:center}
+.brand{display:flex;align-items:center;justify-self:start;flex:0 0 auto;text-decoration:none;color:var(--ui-text)}
+.brand-mark{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:9px;background:var(--ui-surface-soft);border:1px solid var(--ui-line)}
+.brand-mark svg{width:24px;height:24px}
+.tabs-left{display:flex;flex:1 1 auto;width:auto;gap:6px;justify-content:center}
+.tabs-track{justify-content:flex-start;width:min(560px,100%);max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch;scroll-behavior:smooth;touch-action:pan-x}
+.tabs-track::-webkit-scrollbar{display:none}
+.tabs-track .tab{flex:0 0 calc((100% - 18px)/4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:9px 8px}
+.tab{width:auto;min-height:40px;padding:9px 18px;border:0;border-radius:10px;color:var(--ui-text-secondary);background:transparent;font-size:14px;font-weight:500;line-height:1.2;text-align:center;cursor:pointer;transition:color .16s ease,background .16s ease}
+.tab:hover{color:var(--ui-text);background:var(--ui-surface-soft)}
+.tab.active{color:var(--ui-selected-text);background:var(--ui-selected-bg)}
+.tab.active:hover{background:var(--ui-selected-hover)}
+.tabs-right{justify-self:end;display:flex;align-items:center;gap:10px}
+.restart-btn{min-height:38px;padding:8px 15px;border:1px solid var(--ui-ink);border-radius:999px;background:var(--ui-ink);color:var(--ui-on-ink);font-weight:600;cursor:pointer}
+.restart-btn:hover{border-color:var(--ui-ink-hover);background:var(--ui-ink-hover)}
+.appearance-toggle{display:inline-flex;flex:0 0 auto;gap:2px;padding:3px;border:1px solid var(--ui-line);border-radius:999px;background:var(--ui-surface-soft)}
+.appearance-toggle button{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--ui-muted);cursor:pointer}
+.appearance-toggle button[aria-pressed="true"]{color:var(--ui-text);background:var(--ui-surface);box-shadow:0 0 0 1px var(--ui-line-strong)}
+.appearance-toggle svg{width:16px;height:16px}
+.panel{padding:24px;border:1px solid var(--ui-line);border-radius:var(--ui-radius-panel);background:var(--ui-surface);margin-bottom:18px}
+.panel h2{font-size:20px;margin-bottom:14px}
+.panel h3{font-size:16px;margin-bottom:10px}
+.hide{display:none!important}
+.kv{color:var(--ui-text-secondary);font-size:14px;line-height:1.9}
+.kv b{color:var(--ui-text)}
+.btn{min-height:40px;padding:9px 16px;border:1px solid var(--ui-line);border-radius:var(--ui-radius-control);background:var(--ui-surface-soft);color:var(--ui-text-secondary);font-size:14px;font-weight:500;cursor:pointer}
+.btn:hover{background:var(--ui-surface-strong);color:var(--ui-text)}
+.btn-primary{color:var(--ui-on-ink);border-color:var(--ui-ink);background:var(--ui-ink)}
+.btn-primary:hover{color:var(--ui-on-ink);background:var(--ui-ink-hover)}
+.btn-danger{color:var(--ui-danger);background:var(--ui-danger-soft);border-color:transparent}
+.btn:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}
+input[type=text],input[type=number]{min-height:40px;padding:9px 12px;border:1px solid var(--ui-line);border-radius:var(--ui-radius-control);background:var(--ui-surface-soft);color:var(--ui-text);width:100%}
+label.fl{display:block;font-size:13px;color:var(--ui-muted);margin:14px 0 6px}
+.log{background:var(--ui-surface-soft);border:1px solid var(--ui-line);border-radius:var(--ui-radius-card);padding:14px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-all;max-height:380px;overflow:auto;color:var(--ui-text-secondary)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--ui-muted);margin-right:7px;vertical-align:1px}
+.dot.on{background:var(--ui-success)}
+.dot.warn{background:var(--ui-warning)}
+.notice{border-radius:12px;padding:12px 16px;font-size:13px;margin:12px 0}
+.notice.warn{background:var(--ui-warning-soft);color:var(--ui-warning)}
+.notice.ok{background:var(--ui-success-soft);color:var(--ui-success)}
+.notice.err{background:var(--ui-danger-soft);color:var(--ui-danger)}
+.site-row{display:flex;align-items:center;gap:12px;padding:16px;border:1px solid var(--ui-line);border-radius:var(--ui-radius-card);background:var(--ui-surface-soft);margin-bottom:12px}
+.site-row .nm{font-weight:600}
+.site-row .ds{color:var(--ui-muted);font-size:13px}
+.site-row .sp{flex:1}
+.sw{position:relative;display:inline-block;width:50px;height:30px;flex:0 0 auto}
+.sw input{opacity:0;width:0;height:0}
+.sw i{position:absolute;inset:0;border-radius:999px;background:var(--ui-surface-strong);border:1px solid var(--ui-line-strong);transition:.16s;cursor:pointer}
+.sw i:before{content:"";position:absolute;width:24px;height:24px;left:2px;top:2px;border-radius:50%;background:var(--ui-surface);box-shadow:0 1px 4px rgba(0,0,0,.25);transition:.16s}
+.sw input:checked+i{background:#34c759;border-color:#34c759}
+.sw input:checked+i:before{transform:translateX(20px)}
+@media(max-width:820px){body{padding:0 16px 20px}.tabs{grid-template-columns:1fr auto;gap:12px}.tabs-left{grid-column:1/-1;order:3;justify-content:flex-start;overflow-x:auto}.tabs-track{width:100%}.tabs-track .tab{padding:9px 4px;font-size:13px}.tab{padding:9px 14px;white-space:nowrap}.panel{padding:18px}}
+</style>
+</head>
+<body>
+<div class="container">
+<div class="header-shell"><div class="header"><div class="tabs">
+<a class="brand" href="#" onclick="return false" aria-label="SingBox 服务" title="SingBox 服务">
+<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z"/><path d="M9.5 12l2 2 3.5-4"/></svg></span>
+</a>
+<div class="tabs-left tabs-track" id="tabTrack">
+<button class="tab active" onclick="switchTab(0)">SingBox启动</button>
+<button class="tab" onclick="switchTab(1)">订阅管理</button>
+<button class="tab" onclick="switchTab(2)">打开面板</button>
+<button class="tab" onclick="switchTab(3)">设置</button>
+<button class="tab" onclick="switchTab(4)">站点代理</button>
+</div>
+<div class="tabs-right">
+<div class="appearance-toggle" role="group" aria-label="外观">
+<button type="button" data-theme-choice="system" aria-pressed="false" title="外观：跟随系统" aria-label="跟随系统"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
+<button type="button" data-theme-choice="light" aria-pressed="false" title="外观：浅色" aria-label="浅色"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></button>
+<button type="button" data-theme-choice="dark" aria-pressed="false" title="外观：深色" aria-label="深色"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+</div>
+<button class="restart-btn" onclick="restartService()">重启服务</button>
+</div>
+</div></div></div>
+
+<div class="main-content">
+<section class="panel" id="tab0">
+<h2>SingBox启动</h2>
+<div id="statusBox" class="kv">加载中…</div>
+<div id="statusNotice"></div>
+<div class="row">
+<button class="btn btn-primary" id="btnStart" onclick="act('start')">启动</button>
+<button class="btn" id="btnStop" onclick="act('stop')">停止</button>
+<button class="btn" onclick="act('restart')">重启</button>
+<button class="btn" onclick="loadStatus()">刷新状态</button>
+<button class="btn" id="btnReloadBin" onclick="reloadBin()">二进制重载</button>
+</div>
+<div style="display:flex;align-items:center;gap:8px;margin-top:18px"><h3 style="margin:0;flex:1">最近日志</h3><button class="btn" onclick="clearLogs()">清除</button><button class="btn" onclick="copyLogs()">复制</button></div>
+<div class="log" id="logBox"></div>
+</section>
+
+<section class="panel hide" id="tab1">
+<h2>订阅管理</h2>
+<div class="kv">支持 sing-box JSON 完整配置（直通+最小注入：删 tun、mixed 1080、clash_api 19257）与 Clash YAML（ss/vmess/vless/trojan/hysteria2/tuic 常见节点自动转换），也支持 base64 / 明文节点链接订阅（vless/trojan/ss/vmess/hysteria2/tuic 逐行解析）。</div>
+<label class="fl">订阅链接</label>
+<input type="text" id="subUrl" placeholder="https://…">
+<div class="row">
+<button class="btn btn-primary" onclick="saveSub()">保存订阅</button>
+<button class="btn" onclick="updateSub()">更新订阅</button>
+</div>
+<div id="subInfo" class="kv"></div>
+<div id="subNotice"></div>
+</section>
+
+<section class="panel hide" id="tab3">
+<h2>设置</h2>
+<label class="fl">管理服务端口（改后重启管理服务生效）</label>
+<input type="number" id="adminPort">
+<label class="fl">mixed 代理端口</label>
+<input type="number" id="mixedPort">
+<label class="fl">clash_api 端口</label>
+<input type="number" id="clashPort">
+<div class="site-row" style="margin-top:18px"><div><div class="nm">开机自启</div><div class="ds">猫服务启动时自动拉起 sing-box（有订阅才启动）</div></div><div class="sp"></div>
+<label class="sw"><input type="checkbox" id="autoStart"><i></i></label></div>
+<div class="row"><button class="btn btn-primary" onclick="saveSettings()">保存设置</button></div>
+<h3 style="margin-top:18px">sing-box 二进制</h3>
+<div class="kv" id="binInfo"></div>
+<div class="row"><button class="btn" onclick="redownload()">重新下载二进制</button></div>
+<div id="setNotice"></div>
+</section>
+
+<section class="panel hide" id="tab4">
+<h2>站点代理</h2>
+<div class="kv">除设置外所有影视站源都在这里，开关默认全关，不影响现有线路。哪个需要代理打开就行：打开后该站接口请求与播放直链都经本地 mixed 代理端口走 sing-box（本包拉起的或外部代理 App 的都可以）。</div>
+<input type="text" id="siteSearch" placeholder="搜索站源名或 key" style="margin-top:16px" oninput="renderSites()">
+<div class="kv" id="siteCount" style="margin-top:10px"></div>
+<div id="siteList" style="margin-top:12px"></div>
+<div id="siteNotice"></div>
+</section>
+</div>
+</div>
+<script>
+function switchTab(i){if(i===2){switchTab(0);openPanel();return;}
+document.querySelectorAll('#tabTrack .tab').forEach(function(b,j){b.classList.toggle('active',i===j)});
+[0,1,3,4].forEach(function(j){var e=document.getElementById('tab'+j);e.classList.toggle('hide',i!==j);e.style.display=i!==j?'none':'';});window.scrollTo(0,0);}
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;')}
+async function api(path,body){var r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json();}
+function notice(id,text,kind){document.getElementById(id).innerHTML=text?'<div class="notice '+(kind||'warn')+'">'+esc(text)+'</div>':'';}
+var S=null;
+var LS_BUSY=false;
+async function loadStatus(){if(LS_BUSY)return;LS_BUSY=true;try{
+  var j=await api('/api/status');S=j;
+  var st=j.running?'运行中（本包拉起）':(j.external?'外部代理运行中（'+j.mixedPort+' 端口有代理在听）':'未启动');
+  var dot=j.running||j.external?'on':'';
+  document.getElementById('statusBox').innerHTML=
+    '<span class="dot '+dot+'"></span><b>'+esc(st)+'</b><br>'+
+    'mixed 代理：127.0.0.1:'+j.mixedPort+'（'+(j.mixedOpen?'已监听':'未监听')+'）<br>'+
+    'clash_api：127.0.0.1:'+j.clashPort+'（'+(j.clashOpen?'已监听':'未监听')+'）<br>'+
+    '管理服务端口：'+j.adminPort+'<br>'+
+    '订阅：'+(j.hasSub?(j.configValid?esc(j.subKind||'已更新')+' · '+j.subNodeCount+' 节点':'未更新 · 0 节点（先到订阅管理更新）'):'还没填')+'<br>'+
+    '二进制：'+esc(j.binVersion||'未下载')+'<br>'+
+    '执行能力：'+esc(j.spawnProbe&&j.spawnProbe.detail||'')+'<br>'+
+    '保活：'+(j.manualStop?'已手动停止（watchdog 不拉起）':'watchdog 守护中，内核掉了自动拉起')+(j.kernelPid?' · pid '+j.kernelPid:'')+'<br>'+
+    '面板：'+(j.panel&&j.panel.zashboardReady?'zashboard 已就绪（'+esc(j.panel.zashboardUrl)+'）':'zashboard 未下载，打开面板时自动下载，失败回退内置面板');
+  notice('statusNotice',j.error||'',j.error?'err':'');
+  document.getElementById('btnStart').disabled=!!j.running;
+  document.getElementById('btnStop').disabled=!j.running;
+  var lg=await api('/api/logs');
+  var box=document.getElementById('logBox');
+  box.textContent=(lg.logs||[]).join('\\n');
+  box.scrollTop=box.scrollHeight;
+}finally{LS_BUSY=false;}}
+async function loadSettings(){
+  var j=await api('/api/settings');
+  document.getElementById('subUrl').value=j.subUrl||'';
+  document.getElementById('adminPort').value=j.adminPort;
+  document.getElementById('mixedPort').value=j.mixedPort;
+  document.getElementById('clashPort').value=j.clashPort;
+  document.getElementById('autoStart').checked=!!j.autoStart;
+  document.getElementById('binInfo').innerHTML='版本：<b>'+esc(j.binVersion||'未下载')+'</b>';
+  document.getElementById('subInfo').innerHTML=(j.subUpdatedAt&&j.configValid)?('上次更新：'+new Date(j.subUpdatedAt).toLocaleString('zh-CN')+' · '+esc(j.subKind)+' · '+j.subNodeCount+' 节点'):'未更新 · 0 节点';
+  loadSites();
+}
+var SITES=[];
+async function loadSites(){
+  var j=await api('/api/sites');
+  SITES=j.list||[];
+  document.getElementById('siteCount').textContent='共 '+SITES.length+' 个站源，已开 '+SITES.filter(function(x){return x.on}).length+' 个';
+  renderSites();
+}
+function renderSites(){
+  var kw=(document.getElementById('siteSearch').value||'').trim().toLowerCase();
+  var list=SITES.filter(function(d){return !kw||d.name.toLowerCase().indexOf(kw)>=0||d.key.toLowerCase().indexOf(kw)>=0;});
+  document.getElementById('siteList').innerHTML=list.length?list.map(function(d){
+    return '<div class="site-row"><div><div class="nm">'+esc(d.name)+'</div><div class="ds">'+esc(d.key)+'</div></div><div class="sp"></div>'+
+    '<label class="sw"><input type="checkbox" '+(d.on?'checked':'')+' onchange="toggleSite(this.dataset.k,this.checked)" data-k="'+esc(d.key)+'"><i></i></label></div>';
+  }).join(''):'<div class="kv">没有匹配的站源</div>';
+}
+async function toggleSite(id,on){
+  var j=await api('/api/sites',{site:id,on:on});
+  SITES.forEach(function(x){if(x.key===id)x.on=on;});
+  document.getElementById('siteCount').textContent='共 '+SITES.length+' 个站源，已开 '+SITES.filter(function(x){return x.on}).length+' 个';
+  notice('siteNotice',j.ok?(id+' 代理已'+(on?'开':'关')):(j.err||'失败'),j.ok?'ok':'err');
+}
+async function act(a){
+  notice('statusNotice','处理中…','warn');
+  var j=await api('/api/'+a,{});
+  notice('statusNotice',j.ok?'完成':(j.err||'失败'),j.ok?'ok':'err');
+  loadStatus();
+}
+async function restartService(){ if(confirm('重启 SingBox 服务？')) act('restart'); }
+function clearLogs(){var b=document.getElementById('logBox');if(b)b.textContent='';}
+function copyLogs(){var b=document.getElementById('logBox');var t=b?b.textContent:'';function done(){notice('statusNotice','日志已复制','ok');}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(done,function(){fallbackCopy(t);done();});}else{fallbackCopy(t);done();}}
+function fallbackCopy(t){var ta=document.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);}
+async function openPanel(){
+  notice('statusNotice','打开面板中…（首次要下载 zashboard）','warn');
+  var j=await api('/api/panel/open',{});
+  if(j.ok&&j.url){ if(j.note)notice('statusNotice',j.note,'warn'); location.href=j.url; }
+  else notice('statusNotice',j.err||'打开面板失败','err');
+}
+async function saveSub(){
+  var j=await api('/api/sub',{subUrl:document.getElementById('subUrl').value.trim()});
+  notice('subNotice',j.ok?(j.cleared?'订阅已保存，旧配置已清，先更新订阅':'订阅已保存'):(j.err||'失败'),j.ok?'ok':'err');
+  loadSettings();loadStatus();
+}
+async function updateSub(){
+  notice('subNotice','更新中…','warn');
+  await saveSub();
+  var j=await api('/api/sub/update',{});
+  notice('subNotice',j.ok?('更新成功：'+j.kind+' · '+j.nodeCount+' 节点'):(j.err||'更新失败'),j.ok?'ok':'err');
+  loadSettings();loadStatus();
+}
+async function saveSettings(){
+  var j=await api('/api/settings',{
+    adminPort:Number(document.getElementById('adminPort').value),
+    mixedPort:Number(document.getElementById('mixedPort').value),
+    clashPort:Number(document.getElementById('clashPort').value),
+    autoStart:document.getElementById('autoStart').checked});
+  notice('setNotice',j.ok?(j.note||'设置已保存'):(j.err||'失败'),j.ok?'ok':'err');
+  loadStatus();
+}
+async function reloadBin(){
+  if(!confirm('二进制重载？将清缓存、重新云端下载并重启内核'))return;
+  notice('statusNotice','二进制重载中…（下载校验中）','warn');
+  var j=await api('/api/bin/reload',{});
+  notice('statusNotice',j.ok?('二进制重载完成：'+(j.version||'')):(j.err||'重载失败'),j.ok?'ok':'err');
+  loadStatus();loadSettings();
+}
+async function redownload(){
+  notice('setNotice','下载中…','warn');
+  var j=await api('/api/bin/redownload',{});
+  notice('setNotice',j.ok?('二进制已下载：'+(j.version||'')):(j.err||'下载失败'),j.ok?'ok':'err');
+  loadSettings();
+}
+loadStatus();loadSettings();
+setInterval(loadStatus,8000);
+</script>
+</body>
+</html>`;
+  }
+
+
+  // ---------- 内置简易面板页（照 IPTV UI，zashboard 不可用时回退） ----------
+  function panelHtml() {
+    const html = adminHtml();
+    // 复用管理台骨架样式：取 <style> 与 header，换主体
+    const style = (html.match(/<style>[\s\S]*?<\/style>/) || [''])[0];
+    const themeScript = (html.match(/<script>\n\(function\(\)\{var media[\s\S]*?<\/script>/) || [''])[0];
+    return `<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>SingBox 面板</title>
+${themeScript}
+${style}
+<style>.node-row{height:76px;box-sizing:border-box;overflow:hidden;flex:none}.node-row .nm,.node-row .ds{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw}</style>
+</head>
+<body>
+<div class="container">
+<div class="header-shell"><div class="header"><div class="tabs">
+<a class="brand" href="/admin" aria-label="返回 SingBox 服务" title="返回 SingBox 服务">
+<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z"/><path d="M9.5 12l2 2 3.5-4"/></svg></span>
+</a>
+<div class="tabs-left"><button class="tab active">SingBox面板</button></div>
+<div class="tabs-right"><button class="restart-btn" onclick="location.href='/admin'">返回服务</button></div>
+</div></div></div>
+<div class="main-content">
+<section class="panel">
+<h2>SingBox面板</h2>
+<div id="infoBox" class="kv">加载中…</div>
+<div id="panelNotice"></div>
+<div class="row"><button class="btn" onclick="loadAll()">刷新</button></div>
+</section>
+<section class="panel">
+<h2>节点</h2>
+<div id="groupBox" class="kv">加载中…</div>
+</section>
+</div>
+</div>
+<script>
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;')}
+async function api(path,body){var r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json();}
+function notice(text,kind){document.getElementById('panelNotice').innerHTML=text?'<div class="notice '+(kind||'warn')+'">'+esc(text)+'</div>':'';}
+function fmtRate(n){if(n==null)return '-';if(n<1024)return n+' B/s';if(n<1048576)return (n/1024).toFixed(1)+' KB/s';return (n/1048576).toFixed(2)+' MB/s';}
+function fmtBytes(n){if(n==null)return '-';if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';}
+var DATA=null;
+async function loadInfo(){
+  var j=await api('/api/panel/info');
+  var st=j.running?'运行中':(j.external?'外部代理运行中':'未启动');
+  document.getElementById('infoBox').innerHTML=
+    '<span class="dot '+(j.clashOpen?'on':'')+'"></span><b>'+esc(st)+'</b> · clash_api 127.0.0.1:'+j.clashPort+'（'+(j.clashOpen?'已监听':'未监听')+'）<br>'+
+    '流量：↑ '+fmtRate(j.traffic&&j.traffic.up)+' ↓ '+fmtRate(j.traffic&&j.traffic.down)+'<br>'+
+    '连接数：'+(j.connections?j.connections.count:'-')+' · 累计 ↑ '+fmtBytes(j.connections&&j.connections.uploadTotal)+' ↓ '+fmtBytes(j.connections&&j.connections.downloadTotal)+'<br>'+
+    'zashboard：'+(j.zashboardReady?'已就绪 '+esc(j.zashboardUrl):'未下载（回管理页点「打开面板」自动下载）');
+  if(!j.clashOpen)notice('sing-box 未启动，启动后这里能选节点测速','warn');
+}
+async function loadProxies(){
+  var j=await api('/api/panel/proxies');
+  if(!j.ok){document.getElementById('groupBox').textContent=(j.err||'节点加载失败');return;}
+  DATA=j;renderGroups();
+}
+function delayText(d){return d==null?'':(' · '+d+'ms');}
+var ROWS={},HEADS={};
+function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
+var CURGROUP='';
+function pickGroup(){
+  var gs=DATA.groups;
+  if(CURGROUP&&gs.some(function(g){return g.name===CURGROUP;}))return CURGROUP;
+  var cand=gs.filter(function(g){return g.name!=='GLOBAL';});
+  cand.sort(function(a,b){return b.all.length-a.all.length;});
+  CURGROUP=(cand[0]||gs[0]).name;return CURGROUP;
+}
+function renderGroups(){
+  var box=document.getElementById('groupBox');
+  if(!DATA||!DATA.groups.length){box.textContent='没有节点组';ROWS={};HEADS={};return;}
+  if(box.dataset.built!=='1'){box.textContent='';box.dataset.built='1';}
+  var cur=pickGroup();
+  var chips=document.getElementById('groupChips');
+  if(!chips){chips=el('div','row');chips.id='groupChips';box.parentNode.insertBefore(chips,box);}
+  var sig=DATA.groups.map(function(g){return g.name;}).join('|')+'#'+cur;
+  if(chips.dataset.sig!==sig){chips.dataset.sig=sig;chips.textContent='';
+    DATA.groups.forEach(function(g){var b=el('button','btn'+(g.name===cur?' btn-primary':''),g.name);b.onclick=(function(gn){return function(){CURGROUP=gn;renderGroups();window.scrollTo(0,0);};})(g.name);chips.appendChild(b);});}
+  var seen={};
+  DATA.groups.filter(function(g){return g.name===cur;}).forEach(function(g){
+    var hk='h:'+g.name;seen[hk]=1;
+    var head=HEADS[g.name];
+    if(!head){
+      head=el('h3');head.style.marginTop='16px';
+      head.appendChild(el('span',null,g.name+' '));
+      var meta=el('span');meta.style.color='var(--ui-muted)';meta.style.fontSize='13px';
+      meta.appendChild(el('span',null,g.type+' · 当前 '));
+      var now=el('span','now-tag',g.now);meta.appendChild(now);head.appendChild(meta);
+      var gb=el('button','btn','整组测速');gb.style.marginLeft='8px';
+      gb.onclick=(function(gn){return function(){testGroup(gn);};})(g.name);
+      head.appendChild(gb);box.appendChild(head);
+      HEADS[g.name]={head:head,now:now};head=HEADS[g.name];
+    }
+    if(head.now.textContent!==g.now)head.now.textContent=g.now;
+    g.all.forEach(function(name){
+      var key=g.name+'\u0001'+name;seen[key]=1;
+      var r=ROWS[key];
+      if(!r){
+        var row=el('div','site-row node-row');
+        var left=el('div');left.style.minWidth='0';
+        var nm=el('div','nm');nm.appendChild(el('span',null,name));
+        var cur=el('span','cur-tag');nm.appendChild(cur);
+        var ds=el('div','ds');var ty=el('span');var dt=el('span','delay-tag');
+        ds.appendChild(ty);ds.appendChild(dt);
+        left.appendChild(nm);left.appendChild(ds);
+        var sp=el('div','sp');
+        var tb=el('button','btn','测速');tb.onclick=(function(n){return function(){testDelay(n);};})(name);
+        var sb=el('button','btn sel-btn');sb.onclick=(function(gn,n){return function(){selectNode(gn,n);};})(g.name,name);
+        row.appendChild(left);row.appendChild(sp);row.appendChild(tb);row.appendChild(sb);
+        box.appendChild(row);
+        r={row:row,cur:cur,ty:ty,dt:dt,sb:sb};ROWS[key]=r;
+      }
+      var n=DATA.nodes[name]||{};var isCur=name===g.now;
+      var ct=isCur?'（当前）':'';if(r.cur.textContent!==ct)r.cur.textContent=ct;
+      if(r.ty.textContent!==(n.type||''))r.ty.textContent=n.type||'';
+      var dl=delayText(n.delay);if(r.dt.textContent!==dl)r.dt.textContent=dl;
+      var bt=isCur?'已选':'切换';if(r.sb.textContent!==bt)r.sb.textContent=bt;
+      r.sb.classList.toggle('btn-primary',isCur);
+    });
+  });
+  Object.keys(ROWS).forEach(function(k){if(!seen[k]){ROWS[k].row.remove();delete ROWS[k];}});
+  Object.keys(HEADS).forEach(function(k){if(!seen['h:'+k]){HEADS[k].head.remove();delete HEADS[k];}});
+}
+function updateRows(){renderGroups();}
+var SCROLLING=false,scrollTimer=null;
+window.addEventListener('scroll',function(){SCROLLING=true;clearTimeout(scrollTimer);scrollTimer=setTimeout(function(){SCROLLING=false;},800);},{passive:true});
+async function selectNode(group,name){
+  var j=await api('/api/panel/select',{group:group,name:name});
+  notice(j.ok?(group+' 已切换到 '+name):(j.err||'切换失败'),j.ok?'ok':'err');
+  loadProxies();
+}
+async function testDelay(name){
+  notice(name+' 测速中…','warn');
+  var j=await api('/api/panel/delay',{name:name});
+  if(j.ok&&DATA&&DATA.nodes[name])DATA.nodes[name].delay=j.delay;
+  notice(j.ok?(name+' 延迟 '+j.delay+'ms'):(name+' 测速失败：'+(j.err||'')),j.ok?'ok':'err');
+  updateRows();
+}
+async function testGroup(group){
+  notice(group+' 整组测速中…','warn');
+  var j=await api('/api/panel/delay',{group:group});
+  if(j.ok&&j.delays&&DATA){Object.keys(j.delays).forEach(function(k){if(DATA.nodes[k])DATA.nodes[k].delay=j.delays[k];});}
+  notice(j.ok?(group+' 测速完成'):(group+' 测速失败：'+(j.err||'')),j.ok?'ok':'err');
+  updateRows();
+}
+async function loadAll(){await loadInfo();await loadProxies();}
+loadAll();
+setInterval(function(){if(!SCROLLING)loadInfo();},3000);
+</script>
+</body>
+</html>`;
+  }
+
+  // ---------- 管理服务 ----------
+  let adminServer = null;
+  function sendJson(res, code, obj) {
+    const body = JSON.stringify(obj);
+    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
+    res.end(body);
+  }
+  function readBody(req) {
+    return new Promise(resolve => { let d = ''; req.on('data', c => { d += c; if (d.length > 262144) req.destroy(); }); req.on('end', () => { try { resolve(JSON.parse(d || '{}')); } catch (e) { resolve({}); } }); req.on('error', () => resolve({})); });
+  }
+  async function adminHandler(req, res) {
+    const u = new URL(req.url, 'http://x');
+    const path = u.pathname;
+    try {
+      if (path === '/' || path === '/admin') {
+        const html = adminHtml();
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html) });
+        return res.end(html);
+      }
+      if (path === '/forward') return handleForward(req, res, u);
+      if (path === '/panel') {
+        const html = panelHtml();
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html) });
+        return res.end(html);
+      }
+      if (path === '/api/panel/open' && req.method === 'POST') { const r = await openPanel(); return sendJson(res, 200, r); }
+      if (path === '/api/panel/info') return sendJson(res, 200, Object.assign({ ok: true }, await panelInfo()));
+      if (path === '/api/panel/proxies') {
+        try { const d = await panelProxies(); return sendJson(res, 200, { ok: true, groups: d.groups, nodes: d.nodes }); }
+        catch (e) { return sendJson(res, 200, { ok: false, err: e.message }); }
+      }
+      if (path === '/api/panel/select' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          const r = await clashJson('/proxies/' + encodeURIComponent(str(b.group)), { method: 'PUT', body: { name: str(b.name) } });
+          log('panel select group=' + str(b.group) + ' node=' + str(b.name) + ' http=' + r.status);
+          return sendJson(res, 200, (r.status === 204 || r.status === 200) ? { ok: true } : { ok: false, err: '切换失败 HTTP ' + r.status + ' ' + r.text.slice(0, 120) });
+        } catch (e) { return sendJson(res, 200, { ok: false, err: e.message }); }
+      }
+      if (path === '/api/panel/delay' && req.method === 'POST') {
+        const b = await readBody(req);
+        const testUrl = encodeURIComponent('https://www.gstatic.com/generate_204');
+        try {
+          if (b.group) {
+            const r = await clashJson('/group/' + encodeURIComponent(str(b.group)) + '/delay?url=' + testUrl + '&timeout=5000', { timeout: 20000 });
+            log('panel group delay group=' + str(b.group) + ' http=' + r.status);
+            if (r.status === 200 && r.json) return sendJson(res, 200, { ok: true, delays: r.json });
+            // GLOBAL/fallback 组 clash_api 无 /group delay（404）：逐节点测速兜底，跳过组与 DIRECT
+            const d = await panelProxies(); const g = d.groups.find(x => x.name === str(b.group));
+            if (!g) return sendJson(res, 200, { ok: false, err: '组不存在 ' + str(b.group) });
+            const delays = {}; const groupNames = new Set(d.groups.map(x => x.name));
+            for (const name of g.all) {
+              if (groupNames.has(name) || /^(direct|DIRECT|REJECT)$/.test(name)) continue;
+              try { const rr = await clashJson('/proxies/' + encodeURIComponent(name) + '/delay?url=' + testUrl + '&timeout=5000', { timeout: 10000 }); if (rr.status === 200 && rr.json && typeof rr.json.delay === 'number') delays[name] = rr.json.delay; } catch (e) {}
+            }
+            log('panel group delay fallback per-node group=' + str(b.group) + ' got=' + Object.keys(delays).length);
+            return sendJson(res, 200, { ok: true, delays });
+          }
+          const r = await clashJson('/proxies/' + encodeURIComponent(str(b.name)) + '/delay?url=' + testUrl + '&timeout=5000', { timeout: 10000 });
+          log('panel delay node=' + str(b.name) + ' http=' + r.status + ' delay=' + (r.json && r.json.delay));
+          return sendJson(res, 200, (r.status === 200 && r.json && typeof r.json.delay === 'number') ? { ok: true, delay: r.json.delay } : { ok: false, err: (r.json && r.json.message) || ('测速失败 HTTP ' + r.status) });
+        } catch (e) { return sendJson(res, 200, { ok: false, err: e.message }); }
+      }
+      if (path === '/api/status') return sendJson(res, 200, await status());
+      if (path === '/api/logs') return sendJson(res, 200, { logs: logs.slice(-120) });
+      if (path === '/api/settings' && req.method === 'GET') return sendJson(res, 200, publicSettings());
+      if (path === '/api/settings' && req.method === 'POST') {
+        const b = await readBody(req);
+        const oldAdmin = settings.adminPort;
+        for (const k of ['adminPort', 'mixedPort', 'clashPort']) {
+          const v = Number(b[k]);
+          if (Number.isInteger(v) && v > 0 && v < 65536) settings[k] = v;
+        }
+        if (typeof b.autoStart === 'boolean') settings.autoStart = b.autoStart;
+        await saveSettings();
+        log('settings saved adminPort=' + settings.adminPort + ' mixed=' + settings.mixedPort + ' clash=' + settings.clashPort + ' autoStart=' + settings.autoStart);
+        const note = oldAdmin !== settings.adminPort ? '设置已保存，管理端口改到 ' + settings.adminPort + '，正在重启管理服务，用新端口打开' : '设置已保存';
+        sendJson(res, 200, { ok: true, note });
+        if (oldAdmin !== settings.adminPort) setTimeout(() => restartAdmin(), 300);
+        return;
+      }
+      if (path === '/api/sub' && req.method === 'POST') {
+        const b = await readBody(req);
+        const nextUrl = str(b.subUrl || '').trim();
+        const changed = nextUrl !== settings.subUrl;
+        settings.subUrl = nextUrl;
+        let cleared = false;
+        if (changed) { clearOldConfig('subscription url changed'); cleared = true; }
+        await saveSettings();
+        log('subscription saved', settings.subUrl ? maskUrl(settings.subUrl) : '(cleared)', 'changed=' + changed + ' oldConfigCleared=' + cleared);
+        return sendJson(res, 200, { ok: true, changed, cleared });
+      }
+      if (path === '/api/sub/update' && req.method === 'POST') {
+        const r = await fetchSubscription();
+        let restarted = false;
+        if (!r.err && (await portOpen(settings.mixedPort, 300))) { log('subscription updated, restarting kernel to apply new config'); await stopKernel({ manual: false }); settings.manualStop = false; await saveSettings(); const sr = await startKernel({ manual: true, reason: 'sub-update' }); restarted = !!sr.ok; }
+        return sendJson(res, 200, r.err ? { ok: false, err: r.err } : { ok: true, kind: r.kind, nodeCount: r.nodeCount, restarted });
+      }
+      if (path === '/api/start' && req.method === 'POST') { const r = await startKernel({ manual: true, reason: 'api-start' }); return sendJson(res, 200, r); }
+      if (path === '/api/stop' && req.method === 'POST') { const r = await stopKernel(); return sendJson(res, 200, r); }
+      if (path === '/api/restart' && req.method === 'POST') {
+        await stopKernel({ manual: false });
+        settings.manualStop = false; await saveSettings();
+        const r = await startKernel({ manual: true, reason: 'api-restart' });
+        return sendJson(res, 200, r);
+      }
+      if (path === '/api/bin/reload' && req.method === 'POST') {
+        const r = await reloadBinary();
+        return sendJson(res, 200, r);
+      }
+      if (path === '/api/bin/redownload' && req.method === 'POST') {
+        const r = await ensureBinary(true);
+        return sendJson(res, 200, r.ok ? { ok: true, version: settings.binVersion } : { ok: false, err: r.err });
+      }
+      if (path === '/api/sites' && req.method === 'GET') {
+        const list = listedSites(u.searchParams.get('q') || '');
+        return sendJson(res, 200, { ok: true, list, total: siteRegistry.length, listed: listedSites('').length, excluded: siteRegistry.filter(x => EXCLUDE_KEYS.has(x.key)).map(x => x.key), sites: settings.sites });
+      }
+      if (path === '/api/sites' && req.method === 'POST') {
+        const b = await readBody(req);
+        const known = siteRegistry.some(x => x.key === b.site && !EXCLUDE_KEYS.has(x.key)) || ['pikpak', 'pikpakshare'].includes(b.site);
+        if (!known) return sendJson(res, 200, { ok: false, err: '未知站源：' + str(b.site) });
+        settings.sites[b.site] = !!b.on;
+        await saveSettings();
+        log('site proxy', b.site, b.on ? 'on' : 'off');
+        return sendJson(res, 200, { ok: true, sites: settings.sites });
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('not found');
+    } catch (e) {
+      log('admin handler error', path, e.message);
+      try { sendJson(res, 500, { ok: false, err: e.message }); } catch (e2) {}
+    }
+  }
+  function startAdmin() {
+    if (adminServer) return Promise.resolve(settings.adminPort);
+    return new Promise(resolve => {
+      adminServer = http.createServer((req, res) => { adminHandler(req, res).catch(e => { try { res.writeHead(500); res.end(); } catch (e2) {} }); });
+      adminServer.on('error', e => { log('admin listen error', settings.adminPort, e.message); adminServer = null; resolve(0); });
+      adminServer.listen(settings.adminPort, '0.0.0.0', () => { log('SingBox admin listening on ' + settings.adminPort); resolve(settings.adminPort); });
+    });
+  }
+  function restartAdmin() {
+    const old = adminServer; adminServer = null;
+    if (!old) return startAdmin();
+    try { if (old.closeAllConnections) old.closeAllConnections(); } catch (e) {}
+    old.close(() => { log('admin restarting on ' + settings.adminPort); startAdmin(); });
+    setTimeout(() => { if (!adminServer) startAdmin(); }, 1500);
+  }
+
+  // ---------- 首页服务卡片（照 IPTV 段：baseset /category 插入 + /detail openInternalWebview） ----------
+  const CARD_ID = 'builtinSingboxAdmin';
+  const det = t => Buffer.from(String(t), 'utf8').toString('base64');
+  function adminUrl() { return 'http://127.0.0.1:' + settings.adminPort + '/admin'; }
+  function proxyBase(t) {
+    let origin = '';
+    try { origin = String(t.server.address().url || ''); } catch (e) {}
+    if (!origin) { try { origin = 'http://' + t.headers.host; } catch (e) {} }
+    return origin + (t.server.prefix || '') + '/proxy';
+  }
+  function wrapCategory(orig) {
+    return async function (t, e) {
+      const r = await orig(t, e);
+      try {
+        if (r && Array.isArray(r.list) && !r.list.some(x => x && x.vod_id === CARD_ID)) {
+          const card = { vod_id: CARD_ID, vod_name: 'SingBox服务', vod_pic: proxyBase(t) + '/' + det(adminUrl()) };
+          let idx = r.list.findIndex(x => x && x.vod_id === 'builtinIptvAdmin');
+          if (idx < 0) idx = r.list.findIndex(x => x && /弹幕/.test(str(x.vod_name)));
+          r.list.splice(idx >= 0 ? idx + 1 : Math.min(3, r.list.length), 0, card);
+          r.total = r.list.length; r.limit = r.list.length;
+          log('home card inserted: SingBox服务 after index ' + idx + ' -> ' + adminUrl());
+        }
+      } catch (err) { log('card insert fail', err.message); }
+      return r;
+    };
+  }
+  function wrapDetail(orig) {
+    return async function (t, e) {
+      if (t && t.body && t.body.id === CARD_ID) {
+        try { await t.server.messageToDart({ action: 'openInternalWebview', opt: { url: adminUrl() } }); } catch (err) { log('card open fail', err.message); }
+        return { list: [{ vod_name: '', vod_content: '' }] };
+      }
+      return orig(t, e);
+    };
+  }
+  function wrapSiteHandler(key, path, orig) {
+    return function (t, e) {
+      return siteCtx.run({ key }, async () => {
+        const r = await orig(t, e);
+        try {
+          if (path === '/play' && r && r.url && /^https?:\/\//.test(r.url) && siteProxyOn(key)) {
+            const pu = new URL(r.url); const host = pu.hostname;
+            const pport = Number(pu.port) || (pu.protocol === 'https:' ? 443 : 80);
+            if (!((host === '127.0.0.1' || host === 'localhost') && pport === settings.adminPort)) {
+              const fwd = forwardUrlFor(r.url, r.header || {});
+              log(key + ' play via singbox forward host=' + host);
+              return Object.assign({}, r, { url: fwd });
+            }
+          }
+        } catch (err) { log('play wrap fail', key, err.message); }
+        return r;
+      });
+    };
+  }
+  function patchSpider(spider) {
+    try {
+      if (!spider || !spider.meta || typeof spider.api !== 'function') return;
+      const key = spider.meta.key;
+      if (key === 'baseset' && !spider.__singboxPatched) {
+        spider.__singboxPatched = true;
+        const origApi = spider.api;
+        spider.api = async function (fastify) {
+          const wf = new Proxy(fastify, {
+            get(target, prop) {
+              if (prop === 'post') return (path, h) => target.post(path, path === '/category' ? wrapCategory(h) : path === '/detail' ? wrapDetail(h) : h);
+              const v = target[prop];
+              return typeof v === 'function' ? v.bind(target) : v;
+            },
+          });
+          return origApi(wf);
+        };
+        log('baseset spider patched (SingBox home card)');
+      }
+      if (key && !EXCLUDE_KEYS.has(key) && !spider.__singboxSitePatched) {
+        spider.__singboxSitePatched = true;
+        const origApi = spider.api;
+        spider.api = async function (fastify) {
+          const wf = new Proxy(fastify, {
+            get(target, prop) {
+              if (prop === 'post') return (path, h) => target.post(path, typeof h === 'function' ? wrapSiteHandler(key, path, h) : h);
+              const v = target[prop];
+              return typeof v === 'function' ? v.bind(target) : v;
+            },
+          });
+          return origApi(wf);
+        };
+      }
+    } catch (e) { log('patch spider fail', e.message); }
+  }
+
+  // ---------- 随猫服务启动（包装 $Br，与其它段一致） ----------
+  const TEST = { dohEndpoints: null, dohTransport: null, binOverride: '', candidateDirs: null, simulateNoexec: null, watchdogMs: 0, zashboardUrl: '', zashboardSources: null, skipZashboard: false, settings: () => settings, setSettings: s => { settings = Object.assign(settings, s); }, logs };
+  let startedOnce = false;
+  async function startOnce(ctx) {
+    if (startedOnce) return;
+    startedOnce = true;
+    try {
+      if (ctx && ctx.db) dbRef = ctx.db;
+      await loadSettings();
+      probeSpawn();
+      installFetchWrap();
+      await startAdmin();
+      startWatchdog();
+      if (settings.manualStop) log('keepalive: manualStop=true, not auto-starting');
+      else if (settings.autoStart && settings.subUrl) {
+        log('autoStart on, starting kernel (keepalive)');
+        startKernel({ reason: 'autoStart' }).then(r => log('autoStart result', JSON.stringify(r))).catch(e => log('autoStart fail', e.message));
+      } else if (settings.subUrl) log('keepalive: autoStart off, watchdog will revive if kernel dies after manual start');
+    } catch (e) { log('startOnce fail', e && e.stack || e); }
+  }
+  try {
+    const origBr = $Br;
+    if (typeof origBr === 'function' && !origBr.__singboxWrapped) {
+      const wrapped = function (t) {
+        const r = origBr(t);
+        if (r && typeof r.then === 'function') r.then(list => { captureRegistry(list); startOnce(t); if (Array.isArray(list)) for (const sp of list) patchSpider(sp); }, () => startOnce(t));
+        else startOnce(t);
+        return r;
+      };
+      wrapped.__singboxWrapped = true;
+      $Br = wrapped;
+      log('wrapped $Br: SingBox service will start with cat server');
+    }
+  } catch (e) { log('wrap $Br fail', e.message); }
+
+  Object.assign(TEST, {
+    SEG, startOnce, startAdmin, restartAdmin, status, startKernel, stopKernel, watchdogTick, startWatchdog, pidAlive, kernelLogPath, procRef: () => proc,
+    buildConfigFromRaw, parseNodeLink, linksToSingbox, parseYaml, clashToSingbox, patchSingboxConfig, ensureProxyRoute, syncRouteInConfig, ensureSelectionNotDirect, clearSelectorCache, extractTarGz,
+    ensureBinary, reloadBinary, fetchSubscription, clearOldConfig, hasValidConfig, configDirs, fetchSubRaw, fetchSubViaDoh, dohResolveA, httpsGetByIp, extractNodeLinks, probeSpawn, resolveExecDir, execCandidates, binPath, configPath, workDir, legacyDataDir: dataDir, execInfo: () => ({ execDirResolved, execProbeResults, execDirError }), resetExecDir: () => { execDirResolved = ''; execProbeResults = []; execDirError = ''; }, setExecDir: d => { execDirResolved = d || ''; }, isExecPermissionError, runCheckGate, runOnce, cloudBinInfo: () => ({ version: CLOUD_BIN.version, size: CLOUD_BIN.size, md5: CLOUD_BIN.md5, embedded: false }), binarySources, proxiedFetch, forwardUrlFor, adminHtml, panelHtml, ensureZashboard, extractZip, uiDir, zashboardReady, zashboardUrl, openPanel, panelInfo, panelProxies, syncExternalUiInConfig,
+    patchSpider, loadSettings, saveSettings, portOpen, captureRegistry, listedSites, siteCtx, siteRegistry: () => siteRegistry,
+    brListRaw: ctx => $Br(ctx),
+  });
+  globalThis.__SINGBOX_TEST = TEST;
+  log('segment loaded (' + SEG + ')');
+})();
+// ===== singbox-v23 (appended segment) end =====
+
+// ===== prx-v1 (appended segment) =====
+// Kimura 2026-12-13 站源列表整理（截图：Cd pikpak分享 排在列表最上面、Cd PikPak 孤立在底部）：
+// 1) 隐藏源放下面：实测 v152 注册表 82 个，/config 只出 74 个，被隐藏（默认 enable:false）
+//    的是 myquark/myali/mytianyi/mybaidu/myguangyapan/my115/my123（登录网盘组）+ emby +
+//    panpl + pikpakshare，共 10 个。注册表稳定分区：可见源保持原相对顺序在前，隐藏源
+//    保持原相对顺序排到最后；db /sites/list 里 enable:false 的条目同样移到列表底部
+//    （真机列表顺序受 db 条目影响，pikpakshare 条目在 db 里排前面是它置顶的原因）。
+// 2) 更名「PRX pikpak分享」：命名规则——以后需要代理才能使用的站源，名字前面都是 PRX。
+//    本次只改 pikpakshare 一个（meta.name + db 条目 name），不动 key、不动其它站源。
+// 3) Cd PikPak 归到登录网盘组：它和 my* 一样是登录网盘显示文件播放；可见的同组站源是
+//    Cd 分享（fenxiang）/Cd 我的（mycloud），把 pikpak 移到 mycloud 之后相邻，
+//    不再孤立在 Mus 之后。只改顺序/显示名，原功能代码不动，删段即回滚。日志 [prx]。
+(() => {
+  const SEG = 'prx-v1';
+  const log = (...a) => { try { console.log('[prx] ' + new Date().toISOString(), ...a); } catch (e) {} };
+  const HIDDEN_KEYS = { myquark: 1, myali: 1, mytianyi: 1, mybaidu: 1, myguangyapan: 1, my115: 1, my123: 1, emby: 1, panpl: 1, pikpakshare: 1 };
+  const SHARE_NAME = 'PRX pikpak分享';
+  function keyOf(s) { return s && s.meta && s.meta.key; }
+  function applyList(list) {
+    if (!Array.isArray(list)) return list;
+    for (const s of list) {
+      if (keyOf(s) === 'pikpakshare') {
+        if (s.meta.name !== SHARE_NAME) log('rename pikpakshare', JSON.stringify(s.meta.name || ''), '->', JSON.stringify(SHARE_NAME));
+        s.meta.name = SHARE_NAME;
+        if (typeof s.name === 'string') s.name = SHARE_NAME;
+      }
+    }
+    const pikpak = list.filter((s) => keyOf(s) === 'pikpak');
+    const rest = list.filter((s) => keyOf(s) !== 'pikpak');
+    const visible = rest.filter((s) => !HIDDEN_KEYS[keyOf(s)]);
+    const hidden = rest.filter((s) => HIDDEN_KEYS[keyOf(s)]);
+    // pikpak 插到 mycloud（Cd 我的）之后；找不到 mycloud 就放可见组末尾
+    let at = visible.findIndex((s) => keyOf(s) === 'mycloud');
+    at = at >= 0 ? at + 1 : visible.length;
+    const out = visible.slice(0, at).concat(pikpak, visible.slice(at), hidden);
+    log('reordered total=' + out.length + ' visible=' + (visible.length + pikpak.length) + ' hidden=' + hidden.length +
+      ' pikpakAt=' + out.findIndex((s) => keyOf(s) === 'pikpak') +
+      ' shareAt=' + out.findIndex((s) => keyOf(s) === 'pikpakshare') +
+      ' hiddenKeys=' + hidden.map(keyOf).join(','));
+    return out;
+  }
+  let dbFixed = false;
+  async function fixDb(db) {
+    if (!db || dbFixed) return 'skip';
+    dbFixed = true;
+    try {
+      const o = await db.getObjectDefault('/sites', {});
+      const list = o && Array.isArray(o.list) ? o.list : [];
+      if (!list.length) { log('db sites list empty, nothing to fix'); return 'empty'; }
+      let renamed = 0;
+      for (const e of list) {
+        if (e && e.key === 'nodejs_pikpakshare' && e.name !== SHARE_NAME) { e.name = SHARE_NAME; renamed++; }
+      }
+      const on = list.filter((e) => !(e && e.enable === false));
+      const off = list.filter((e) => e && e.enable === false);
+      const out = on.concat(off);
+      const changed = renamed > 0 || out.some((e, i) => e !== list[i]);
+      if (changed) await db.push('/sites/list', out);
+      log('db sites list n=' + list.length + ' enabled=' + on.length + ' hidden=' + off.length + ' renamed=' + renamed + ' changed=' + changed);
+      return changed ? 'fixed' : 'unchanged';
+    } catch (e) { log('db fix fail', e && e.message); return 'fail'; }
+  }
+  try {
+    const origBr = $Br;
+    if (typeof origBr === 'function' && !origBr.__prxWrapped) {
+      const wrapped = function (ctx) {
+        const r = origBr.apply(null, arguments);
+        const done = (list) => { const out = applyList(list); try { if (globalThis.__SINGBOX_TEST && globalThis.__SINGBOX_TEST.captureRegistry) globalThis.__SINGBOX_TEST.captureRegistry(out); } catch (e) {} if (ctx && ctx.db) { fixDb(ctx.db); setTimeout(() => { dbFixed = false; fixDb(ctx.db); }, 5000); } return out; };
+        if (r && typeof r.then === 'function') return r.then(done);
+        return done(r);
+      };
+      wrapped.__prxWrapped = true;
+      $Br = wrapped;
+      log('segment loaded (' + SEG + '), $Br wrapped');
+    } else {
+      log('segment loaded (' + SEG + '), $Br wrap skipped');
+    }
+  } catch (e) { log('wrap failed', e && e.message); }
+  globalThis.__PRX_TEST = { SEG, applyList, fixDb, HIDDEN_KEYS, SHARE_NAME };
+})();
+// ===== prx-v1 (appended segment) end =====
+
+// ===== pikpak-my-v1 (appended segment) =====
+// Kimura 2026-12-13 纠正（v153 只挪位置不对）：把 PikPak 写进「Cd 我的」
+// (mycloud) 里面，并删掉独立的 Cd PikPak 站源。
+// 实测 mycloud 结构（包内压缩代码）：home 分类 = 网盘列表 L7 过滤 Ub
+//   {quark,baidu,ali,tianyi,123,115,guangyapan}，type_id =
+//   root@@@base64url({provider,id:root})；category/detail/play 按
+//   folder/file/play@@@base64url({provider,id,categoryId/flag}) 解码，
+//   经 server.inject 转子站源 my* 的 category/detail/play，列表卡片
+//   nui() 包装（文件夹靠 cate.id）、详情集 id iui() 包装。
+// 本段对齐同一套编码：provider='pikpak' 时拦截 mycloud 的
+// home/category/detail/play，home 追加 PikPak 分类，category/detail/play
+// 转调原 Cd PikPak 站源的 handler（假 fastify 捕获注册，列表/详情/播放
+// 代码原样复用、不碰不重写，登录态仍是控制台 PikPak 已保存账号 db /pikpak）；
+// 其它盘参数原样放行原 handler。PikPak 文件夹卡片无 cate 字段，按 nui
+// 形态补 cate（categoryId='dir|<fid>'，正是原站源 category 入参）。
+// 独立 Cd PikPak 从注册表移除（config/db /sites/list 条目同步删、
+// singbox 站点代理注册表同步刷新），PRX pikpak分享 与隐藏源置底保留
+// （prx-v1 在内层先跑）。代理：捕获到的 handler 已被 singbox 按
+// key=pikpak 包装（siteCtx + play forward），mypikpak 域名另有
+// sites.pikpak 开关规则；开关状态留在 singbox 设置里。日志 [pikpakMy]，
+// 删段即回滚 v153。
+(() => {
+  const SEG = 'pikpak-my-v1';
+  const log = (...a) => { try { console.log('[pikpakMy] ' + new Date().toISOString(), ...a); } catch (e) {} };
+  const str = (v) => (v == null ? '' : String(v));
+  const PROVIDER = 'pikpak';
+  const enc = (kind, obj) => kind + '@@@' + Buffer.from(JSON.stringify(obj)).toString('base64url');
+  function dec(id, kinds) {
+    const m = /^([a-z]+)@@@([A-Za-z0-9_-]+)$/.exec(str(id));
+    if (!m || !kinds.includes(m[1])) return null;
+    try {
+      const n = JSON.parse(Buffer.from(m[2], 'base64url').toString('utf8'));
+      if (!n || n.provider !== PROVIDER || typeof n.id !== 'string') return null;
+      return Object.assign({}, n, { kind: m[1] });
+    } catch (e) { return null; }
+  }
+  const rootTypeId = () => enc('root', { provider: PROVIDER, id: 'root' });
+
+  // 原 Cd PikPak handler 捕获（假 fastify，只收注册不对外开路由）
+  let pikpakHandlers = null;
+  let pikpakSpiderRef = null;
+  async function capturePikpak(spider) {
+    if (!spider || typeof spider.api !== 'function') return false;
+    if (pikpakHandlers && pikpakSpiderRef === spider) return true;
+    const handlers = {};
+    const fake = {
+      post(path, h) { handlers[path] = h; return fake; },
+      get() { return fake; },
+      put() { return fake; },
+      delete() { return fake; },
+    };
+    try {
+      await spider.api(fake);
+    } catch (e) { log('capture pikpak api fail', e && e.message); return false; }
+    if (!handlers['/category'] || !handlers['/detail'] || !handlers['/play']) {
+      log('capture pikpak api incomplete', Object.keys(handlers).join(','));
+      return false;
+    }
+    pikpakHandlers = handlers;
+    pikpakSpiderRef = spider;
+    log('captured pikpak handlers', Object.keys(handlers).join(','),
+      'singboxPatched=' + !!spider.__singboxSitePatched);
+    return true;
+  }
+  // 代理开关：原 pikpak 开关或 PRX pikpak分享 开关任一开，Cd 我的里的
+  // PikPak 请求就走 singbox（捕获时 handler 是否已被 singbox 包装不确定，
+  // 这里自带 siteCtx + play forward 兜底，重复包装无害）。
+  function proxyState() {
+    try {
+      const SB = globalThis.__SINGBOX_TEST;
+      const s = SB && SB.settings && SB.settings();
+      const sites = (s && s.sites) || {};
+      return { SB, on: !!(sites.pikpak || sites.pikpakshare), key: sites.pikpak ? 'pikpak' : 'pikpakshare', adminPort: s && s.adminPort };
+    } catch (e) { return { SB: null, on: false, key: 'pikpak' }; }
+  }
+  function callPikpak(path, req, body) {
+    const h = pikpakHandlers && pikpakHandlers[path];
+    if (!h) return Promise.reject(new Error('PikPak 代码未就绪'));
+    const sub = {
+      body: body || {},
+      server: req && req.server,
+      headers: (req && req.headers) || {},
+      protocol: (req && req.protocol) || 'http',
+      params: {},
+      query: {},
+    };
+    const px = proxyState();
+    if (px.SB && px.SB.siteCtx && px.SB.siteCtx.run) {
+      return px.SB.siteCtx.run({ key: px.key }, () => h(sub, undefined));
+    }
+    return h(sub, undefined);
+  }
+
+  // 卡片包装（对齐 mycloud nui）：文件夹补 cate 后 folder 编码，文件 file 编码
+  function wrapCard(e) {
+    if (!e || typeof e !== 'object') return e;
+    const vid = str(e.vod_id);
+    if (vid.startsWith('dir|') && !vid.startsWith('dir|share|')) {
+      const name = str(e.vod_name).replace(/^📁\s*/, '');
+      const fid = enc('folder', { provider: PROVIDER, id: vid, categoryId: vid });
+      return Object.assign({}, e, {
+        vod_id: fid, type_id: fid, type_name: name, vod_tag: 'folder',
+        cate: { id: fid, name },
+      });
+    }
+    return Object.assign({}, e, { vod_id: enc('file', { provider: PROVIDER, id: vid }) });
+  }
+  // 详情集 id 包装（对齐 mycloud iui）
+  function wrapDetailVod(vod, origId) {
+    const n = Object.assign({}, vod, { vod_id: origId });
+    if (!vod || !vod.vod_play_url) return n;
+    const flags = str(vod.vod_play_from || '').split('$$$');
+    n.vod_play_url = str(vod.vod_play_url).split('$$$').map((group, a) =>
+      group.split('#').map((ep) => {
+        const c = ep.indexOf('$');
+        if (c < 0) return ep;
+        return ep.slice(0, c) + '$' + enc('play', { provider: PROVIDER, id: ep.slice(c + 1), flag: flags[a] || '' });
+      }).join('#')).join('$$$');
+    return n;
+  }
+
+  async function homeHandler(orig, req, resp) {
+    const r = await orig(req, resp);
+    try {
+      if (r && Array.isArray(r.class) && !r.class.some((c) => dec(c && c.type_id, ['root']))) {
+        r.class = r.class.concat([{ type_id: rootTypeId(), type_name: 'PikPak', type_flag: '1' }]);
+        log('home class appended PikPak total=' + r.class.length);
+      }
+    } catch (e) { log('home append fail', e && e.message); }
+    return r;
+  }
+  async function categoryHandler(orig, req, resp) {
+    const body = (req && req.body) || {};
+    const n = dec(body.id, ['root', 'folder']);
+    if (!n) return orig(req, resp);
+    const page = Math.max(1, Number.parseInt(body.page, 10) || 1);
+    try {
+      const innerId = n.kind === 'folder' ? str(n.categoryId || n.id) : 'root';
+      const r = await callPikpak('/category', req, Object.assign({}, body, { id: innerId, page }));
+      const list = (r && Array.isArray(r.list) ? r.list : []).map(wrapCard);
+      log('category', n.kind, 'inner=' + (innerId === 'root' ? 'root' : 'dir'), 'n=' + list.length);
+      return Object.assign({}, r, { list });
+    } catch (e) {
+      log('category fail', e && e.message);
+      return { page, pagecount: page, limit: 0, total: 0, list: [], msg: e && e.message };
+    }
+  }
+  async function detailHandler(orig, req, resp) {
+    const body = (req && req.body) || {};
+    const ids = Array.isArray(body.id) ? body.id : [body.id];
+    if (!ids.some((id) => dec(id, ['file', 'folder']))) return orig(req, resp);
+    const out = new Array(ids.length);
+    const otherIdx = [];
+    for (let i = 0; i < ids.length; i++) {
+      const n = dec(ids[i], ['file', 'folder']);
+      if (!n) { otherIdx.push(i); continue; }
+      try {
+        const r = await callPikpak('/detail', req, Object.assign({}, body, { id: n.id }));
+        const list = (r && Array.isArray(r.list) ? r.list : []).map((vod) => wrapDetailVod(vod, ids[i]));
+        out[i] = list;
+        log('detail pikpak n=' + list.length);
+      } catch (e) {
+        log('detail fail', e && e.message);
+        out[i] = [{ vod_id: str(ids[i]), vod_name: 'PikPak', vod_content: str(e && e.message) }];
+      }
+    }
+    if (otherIdx.length) {
+      const r = await orig(Object.assign({}, req, { body: Object.assign({}, body, { id: otherIdx.map((i) => ids[i]) }) }), resp);
+      const list = r && Array.isArray(r.list) ? r.list : [];
+      otherIdx.forEach((idx, k) => { out[idx] = list[k] ? [list[k]] : []; });
+    }
+    return { list: out.flat() };
+  }
+  async function playHandler(orig, req, resp) {
+    const body = (req && req.body) || {};
+    const n = dec(body.id, ['play']);
+    if (!n) return orig(req, resp);
+    try {
+      let r = await callPikpak('/play', req, Object.assign({}, body, { id: n.id, flag: n.flag || body.flag || '' }));
+      const px = proxyState();
+      if (px.on && px.SB && px.SB.forwardUrlFor && r && r.url && /^https?:\/\//.test(r.url)) {
+        try {
+          const u = new URL(r.url);
+          const local = (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && Number(u.port) === Number(px.adminPort);
+          if (!local) {
+            r = Object.assign({}, r, { url: px.SB.forwardUrlFor(r.url, r.header || {}) });
+            log('play pikpak via singbox forward (key=' + px.key + ')');
+          }
+        } catch (e) {}
+      }
+      log('play pikpak url=' + !!(r && r.url) + ' proxyOn=' + px.on);
+      return r;
+    } catch (e) {
+      log('play fail', e && e.message);
+      return { parse: 0, url: '', msg: e && e.message };
+    }
+  }
+
+  function wrapMycloudApi(origApi) {
+    const wrapped = async function (fastify) {
+      const proxy = new Proxy(fastify, {
+        get(target, prop) {
+          if (prop === 'post') {
+            return function (path, handler) {
+              if (path === '/home') return target.post(path, (req, resp) => homeHandler(handler, req, resp));
+              if (path === '/category') return target.post(path, (req, resp) => categoryHandler(handler, req, resp));
+              if (path === '/detail') return target.post(path, (req, resp) => detailHandler(handler, req, resp));
+              if (path === '/play') return target.post(path, (req, resp) => playHandler(handler, req, resp));
+              return target.post(path, handler);
+            };
+          }
+          const v = target[prop];
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      return origApi(proxy);
+    };
+    wrapped.__pikpakMyWrapped = true;
+    return wrapped;
+  }
+
+  let dbFixed = false;
+  async function fixDb(db) {
+    if (!db || dbFixed) return 'skip';
+    dbFixed = true;
+    try {
+      const o = await db.getObjectDefault('/sites', {});
+      const list = o && Array.isArray(o.list) ? o.list : [];
+      const out = list.filter((e) => !(e && e.key === 'nodejs_pikpak'));
+      if (out.length !== list.length) await db.push('/sites/list', out);
+      log('db sites list n=' + list.length + ' removedPikpak=' + (list.length - out.length));
+      return out.length !== list.length ? 'fixed' : 'unchanged';
+    } catch (e) { log('db fix fail', e && e.message); return 'fail'; }
+  }
+
+  async function applyList(list, ctx) {
+    if (!Array.isArray(list)) return list;
+    const pikpak = list.find((s) => s && s.meta && s.meta.key === 'pikpak');
+    const mycloud = list.find((s) => s && s.meta && s.meta.key === 'mycloud');
+    log('applyList n=' + list.length + ' pikpak=' + !!pikpak + ' mycloud=' + !!mycloud +
+      ' pikpakSingboxPatched=' + !!(pikpak && pikpak.__singboxSitePatched) +
+      ' handlers=' + !!pikpakHandlers);
+    if (pikpak) await capturePikpak(pikpak);
+    if (mycloud && typeof mycloud.api === 'function' && !mycloud.api.__pikpakMyWrapped) {
+      mycloud.api = wrapMycloudApi(mycloud.api);
+      log('wrapped mycloud api (Cd 我的)');
+    }
+    const out = list.filter((s) => !(s && s.meta && s.meta.key === 'pikpak'));
+    if (out.length !== list.length) log('removed standalone Cd PikPak registry ' + list.length + '->' + out.length);
+    try {
+      const SB = globalThis.__SINGBOX_TEST;
+      if (SB && SB.captureRegistry) SB.captureRegistry(out);
+    } catch (e) {}
+    if (ctx && ctx.db) {
+      fixDb(ctx.db);
+      setTimeout(() => { dbFixed = false; fixDb(ctx.db); }, 6000);
+    }
+    return out;
+  }
+
+  try {
+    const origBr = $Br;
+    if (typeof origBr === 'function' && !origBr.__pikpakMyWrapped) {
+      const wrapped = function (ctx) {
+        const r = origBr.apply(null, arguments);
+        if (r && typeof r.then === 'function') return r.then((list) => applyList(list, ctx));
+        return applyList(r, ctx);
+      };
+      wrapped.__pikpakMyWrapped = true;
+      $Br = wrapped;
+      log('segment loaded (' + SEG + '), $Br wrapped');
+    } else {
+      log('segment loaded (' + SEG + '), $Br wrap skipped');
+    }
+  } catch (e) { log('wrap failed', e && e.message); }
+  globalThis.__PIKPAK_MY_TEST = {
+    SEG, enc, dec, rootTypeId, wrapCard, wrapDetailVod, applyList, fixDb,
+    capturePikpak, handlers: () => pikpakHandlers,
+    setHandlersForTest: (h) => { pikpakHandlers = h; },
+    homeHandler, categoryHandler, detailHandler, playHandler,
+  };
+})();
+// ===== pikpak-my-v1 (appended segment) end =====
+
+// ===== prx-case-v1 (appended segment) =====
+// Kimura 2026-12-13 更正大小写：PRX 改 Prx——「PRX pikpak分享」更名「Prx pikpak分享」。
+// 命名规则同步：以后需要代理才能使用的站源，名字前面都是 Prx。
+// 只改显示名（meta.name + db /sites/list 条目 name），key/顺序/隐藏状态/功能代码不动，
+// 删段即回滚。日志 [prx]。
+(() => {
+  const SEG = 'prx-case-v1';
+  const log = (...a) => { try { console.log('[prx] ' + new Date().toISOString(), ...a); } catch (e) {} };
+  const SHARE_NAME = 'Prx pikpak分享';
+  function applyList(list) {
+    if (!Array.isArray(list)) return list;
+    for (const s of list) {
+      if (s && s.meta && s.meta.key === 'pikpakshare') {
+        if (s.meta.name !== SHARE_NAME) log('rename pikpakshare', JSON.stringify(s.meta.name || ''), '->', JSON.stringify(SHARE_NAME));
+        s.meta.name = SHARE_NAME;
+        if (typeof s.name === 'string') s.name = SHARE_NAME;
+      }
+    }
+    return list;
+  }
+  async function fixDb(db) {
+    if (!db) return 'skip';
+    try {
+      const o = await db.getObjectDefault('/sites', {});
+      const list = o && Array.isArray(o.list) ? o.list : [];
+      let renamed = 0;
+      for (const e of list) {
+        if (e && e.key === 'nodejs_pikpakshare' && e.name !== SHARE_NAME) { e.name = SHARE_NAME; renamed++; }
+      }
+      if (renamed) await db.push('/sites/list', list);
+      log('db sites list rename Prx renamed=' + renamed);
+      return renamed ? 'fixed' : 'unchanged';
+    } catch (e) { log('db rename fail', e && e.message); return 'fail'; }
+  }
+  try {
+    const origBr = $Br;
+    if (typeof origBr === 'function' && !origBr.__prxCaseWrapped) {
+      const wrapped = function (ctx) {
+        const r = origBr.apply(null, arguments);
+        const done = (list) => {
+          const out = applyList(list);
+          try { if (globalThis.__SINGBOX_TEST && globalThis.__SINGBOX_TEST.captureRegistry) globalThis.__SINGBOX_TEST.captureRegistry(out); } catch (e) {}
+          if (ctx && ctx.db) { fixDb(ctx.db); setTimeout(() => fixDb(ctx.db), 6000); }
+          return out;
+        };
+        if (r && typeof r.then === 'function') return r.then(done);
+        return done(r);
+      };
+      wrapped.__prxCaseWrapped = true;
+      $Br = wrapped;
+      log('segment loaded (' + SEG + '), $Br wrapped');
+    } else {
+      log('segment loaded (' + SEG + '), $Br wrap skipped');
+    }
+  } catch (e) { log('wrap failed', e && e.message); }
+  globalThis.__PRX_CASE_TEST = { SEG, applyList, fixDb, SHARE_NAME };
+})();
+// ===== prx-case-v1 (appended segment) end =====
+
+// ===== prx-bottom-v1 (appended segment) =====
+// Kimura 2026-12-13 真机：Prx pikpak分享 仍在列表第一位。
+// 根因：他手动开启过，db /sites/list 条目 enable:true，prx-v1 只移 enable:false 条目。
+// 修复：db 条目 nodejs_pikpakshare 无论 enable 状态固定移到列表最底部（不改启用状态）；
+// 注册表顺序保持 prx-v1 的隐藏块置底，本段再兜底把 pikpakshare 挪到注册表最末。
+// prx-v1 在 5 秒后会再写一次 db，本段在 6.5/12 秒后复查再移，确保最终置底。删段即回滚。日志 [prx]。
+(() => {
+  const SEG = 'prx-bottom-v1';
+  const log = (...a) => { try { console.log('[prx] ' + new Date().toISOString(), ...a); } catch (e) {} };
+  function moveShareBottom(list) {
+    if (!Array.isArray(list)) return { list, moved: false, from: -1 };
+    const idx = list.findIndex((s) => s && s.meta && s.meta.key === 'pikpakshare');
+    if (idx < 0 || idx === list.length - 1) return { list, moved: false, from: idx };
+    const [item] = list.splice(idx, 1);
+    list.push(item);
+    return { list, moved: true, from: idx };
+  }
+  async function fixDb(db) {
+    if (!db) return 'skip';
+    try {
+      const o = await db.getObjectDefault('/sites', {});
+      const list = o && Array.isArray(o.list) ? o.list.slice() : [];
+      const idx = list.findIndex((e) => e && e.key === 'nodejs_pikpakshare');
+      if (idx < 0) { log('db pikpakshare entry not found n=' + list.length); return 'notfound'; }
+      const enable = list[idx].enable;
+      if (idx === list.length - 1) { log('db pikpakshare already bottom idx=' + idx + '/' + list.length + ' enable=' + enable); return 'unchanged'; }
+      const [item] = list.splice(idx, 1);
+      list.push(item);
+      await db.push('/sites/list', list);
+      log('db pikpakshare moved to bottom from=' + idx + ' to=' + (list.length - 1) + ' n=' + list.length + ' enable=' + enable);
+      return 'moved';
+    } catch (e) { log('db move bottom fail', e && e.message); return 'fail'; }
+  }
+  try {
+    const origBr = $Br;
+    if (typeof origBr === 'function' && !origBr.__prxBottomWrapped) {
+      const wrapped = function (ctx) {
+        const r = origBr.apply(null, arguments);
+        const done = (list) => {
+          const res = moveShareBottom(list);
+          if (res.moved) log('registry pikpakshare moved to bottom from=' + res.from + ' n=' + res.list.length);
+          try { if (globalThis.__SINGBOX_TEST && globalThis.__SINGBOX_TEST.captureRegistry) globalThis.__SINGBOX_TEST.captureRegistry(res.list); } catch (e) {}
+          if (ctx && ctx.db) { fixDb(ctx.db); setTimeout(() => fixDb(ctx.db), 6500); setTimeout(() => fixDb(ctx.db), 12000); }
+          return res.list;
+        };
+        if (r && typeof r.then === 'function') return r.then(done);
+        return done(r);
+      };
+      wrapped.__prxBottomWrapped = true;
+      $Br = wrapped;
+      log('segment loaded (' + SEG + '), $Br wrapped');
+    } else {
+      log('segment loaded (' + SEG + '), $Br wrap skipped');
+    }
+  } catch (e) { log('wrap failed', e && e.message); }
+  globalThis.__PRX_BOTTOM_TEST = { SEG, moveShareBottom, fixDb };
+})();
+// ===== prx-bottom-v1 (appended segment) end =====
+
+// ===== prx-after-crl-v1 (appended segment) =====
+// Kimura 2026-12-13 真机纠正：Prx pikpak分享 放「Crl 电影天堂」下面——
+// 站源列表紧跟电影天堂之后，设置站源列表也紧跟电影天堂之后（不是最底部）。
+// 覆盖 prx-v1/prx-bottom-v1 旧置底逻辑：本段最外层包装 $Br，注册表在内层置底后
+// 再把 pikpakshare 移到电影天堂之后一位；db /sites/list 同步移动，
+// 并在旧段定时写入（5s/6.5s/12s）之后于 13.5s/20s 复查修正，避免被拉回底部。
+// enable 状态不变。删段即回滚。日志 [prx]。
+(() => {
+  const SEG = 'prx-after-crl-v1';
+  const log = (...a) => { try { console.log('[prx] ' + new Date().toISOString(), ...a); } catch (e) {} };
+  const isCrl = (key, name) => String(key || '').indexOf('电影天堂') >= 0 || String(name || '').indexOf('电影天堂') >= 0;
+  function moveShareAfterCrl(list) {
+    if (!Array.isArray(list)) return { list, moved: false, from: -1, to: -1 };
+    const idx = list.findIndex((s) => s && s.meta && s.meta.key === 'pikpakshare');
+    const crl = list.findIndex((s) => s && s.meta && isCrl(s.meta.key, s.meta.name));
+    if (idx < 0 || crl < 0) { log('registry after-crl skip share=' + idx + ' crl=' + crl); return { list, moved: false, from: idx, to: -1 }; }
+    if (idx === crl + 1) return { list, moved: false, from: idx, to: idx };
+    const [item] = list.splice(idx, 1);
+    const crl2 = list.findIndex((s) => s && s.meta && isCrl(s.meta.key, s.meta.name));
+    list.splice(crl2 + 1, 0, item);
+    return { list, moved: true, from: idx, to: crl2 + 1 };
+  }
+  async function fixDb(db) {
+    if (!db) return 'skip';
+    try {
+      const o = await db.getObjectDefault('/sites', {});
+      const list = o && Array.isArray(o.list) ? o.list.slice() : [];
+      const idx = list.findIndex((e) => e && e.key === 'nodejs_pikpakshare');
+      const crl = list.findIndex((e) => e && isCrl(e.key, e.name));
+      if (idx < 0 || crl < 0) { log('db after-crl notfound share=' + idx + ' crl=' + crl + ' n=' + list.length); return 'notfound'; }
+      const enable = list[idx].enable;
+      if (idx === crl + 1) { log('db pikpakshare already after crl idx=' + idx + '/' + list.length + ' enable=' + enable); return 'unchanged'; }
+      const [item] = list.splice(idx, 1);
+      const crl2 = list.findIndex((e) => e && isCrl(e.key, e.name));
+      list.splice(crl2 + 1, 0, item);
+      await db.push('/sites/list', list);
+      log('db pikpakshare moved after crl from=' + idx + ' to=' + (crl2 + 1) + ' n=' + list.length + ' enable=' + enable);
+      return 'moved';
+    } catch (e) { log('db move after crl fail', e && e.message); return 'fail'; }
+  }
+  try {
+    const origBr = $Br;
+    if (typeof origBr === 'function' && !origBr.__prxAfterCrlWrapped) {
+      const wrapped = function (ctx) {
+        const r = origBr.apply(null, arguments);
+        const done = (list) => {
+          const res = moveShareAfterCrl(list);
+          if (res.moved) log('registry pikpakshare moved after crl from=' + res.from + ' to=' + res.to + ' n=' + res.list.length);
+          try { if (globalThis.__SINGBOX_TEST && globalThis.__SINGBOX_TEST.captureRegistry) globalThis.__SINGBOX_TEST.captureRegistry(res.list); } catch (e) {}
+          if (ctx && ctx.db) { fixDb(ctx.db); setTimeout(() => fixDb(ctx.db), 7000); setTimeout(() => fixDb(ctx.db), 13500); setTimeout(() => fixDb(ctx.db), 20000); }
+          return res.list;
+        };
+        if (r && typeof r.then === 'function') return r.then(done);
+        return done(r);
+      };
+      wrapped.__prxAfterCrlWrapped = true;
+      $Br = wrapped;
+      log('segment loaded (' + SEG + '), $Br wrapped');
+    } else {
+      log('segment loaded (' + SEG + '), $Br wrap skipped');
+    }
+  } catch (e) { log('wrap failed', e && e.message); }
+  globalThis.__PRX_AFTER_CRL_TEST = { SEG, moveShareAfterCrl, fixDb };
+})();
+// ===== prx-after-crl-v1 (appended segment) end =====
+// ===== da-roshog-v2 (appended segment) =====
+// 「Da RosHog」：粉猪影视 App（fenzhu.tv）站源，2026-12-13 逆向实测。
+// 协议（全部实测）：
+//   域名发现：GET 两个 COS log 文件 -> RSA-1024 PKCS1 私钥解密 -> ["http://IP:6688"]
+//   探活：GET {base}/nfenzhu.php/v7/actuator_info
+//   接口：POST {base}/nfenzhu.php/v7/logs，body=AES-128-CBC(IV前置,base64去=)
+//         key=md5原始字节(build-time + '^~!@#[-' + pk-id)，明文 {method,data:{...,token:''},csrf:毫秒}
+//         头：pk-id/platform/version/version-number/build-time/platform-version，Content-Type text/plain
+//   明文响应：app_config/nav/index_recommend/video_list/search 直接 JSON
+//   加密响应：video_detail 为 base64(0x数字串)==base64(密文尾) + marker + base64(pass)
+//         数字串逐个变换（偶-11 / %3-4 / %5-2 / 其它-3）得前缀字节，与密文尾拼成
+//         IV+cipher，AES-128-CBC 同 key 解；首两块为前缀区，JSON 从 "data": 起提取。
+//   详情线路 vod_url_with_player：play 先调 secret_parse_api_url(player_code,url)
+//         拿 data，再 GET parse_api+data 得真实 m3u8/mp4 直链（2026-12-13 逐线实测）。
+// 立规（Kimura 2026-12-13）：以后不要写嗅探播放，play 必须真实直链 parse:0；
+//   解不出的线路详情不展示或 play 返回明确 error，禁止 parse:1 网页嗅探。
+// 日志前缀 [daRosHog]，全程日志（不记签名 URL 全量，只记 host/长度）。
+(function () {
+  if (globalThis.__DAROSHOG_V2) return;
+  globalThis.__DAROSHOG_V2 = true;
+  const SEG = 'da-roshog-v2';
+  const crypto = require('node:crypto');
+  const log = function () {
+    const a = ['[daRosHog]'].concat(Array.prototype.map.call(arguments, function (x) { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } }));
+    try { console.log.apply(console, a); } catch (e) {}
+  };
+  const warn = function () {
+    const a = ['[daRosHog]'].concat(Array.prototype.map.call(arguments, function (x) { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } }));
+    try { console.warn.apply(console, a); } catch (e) {}
+  };
+  const BUILD_TIME = '1789363637039';
+  const PK_ID = '1234567890abcdef';
+  const SIGN_MD5 = 'e36008342eeaa1af20e8039559fdd817';
+  const APK_LENGTH = 47455884;
+  const LOG_URLS = [
+    'https://ads-douyin-com-1363079272.cos.ap-shanghai.myqcloud.com/log',
+    'https://open-douyin-com-1363079259.cos.ap-guangzhou.myqcloud.com/log',
+  ];
+  const RSA_KEY = "-----BEGIN PRIVATE KEY-----\nMIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBALIEfbWOggIf6vqM\naVycPW6mPc3J8WXpgMCeSnTxMPfEGaXTB788FNIai5792Kb2bgnlhEA/xpxD+4bz\nIupse8v/RhoMeVxAu1npsrL3uubZFKgZXN2T680aY1a6BhPO0EUN0qeRYqU1ay3P\nk9uojYUxBaTidMwdM+Vxdp2mY0TZAgMBAAECgYBrIszNQbD4umDe3TZj6BwIxcAY\nY9sGbJtyUVGaQ7YmxzxwUistamlVcWhqDXggM9tR1XHcgQV08m0kcJuo3hU6VLYM\n4pqGU5W4oifT7ABkKvu55NkZtCX0AlF+6CSTfiVissNaN8mT1C2BcdgBBzlh+LRR\nAoVybh0RjdOsafZMqQJBAOlFOBQGNEiukPj8l0HIb6f45koyar4+2YcJjHeHHs8d\nbF2vegxGvfC9sJPdjSCa0om3zT19mCw4TVyJVFcG858CQQDDXQZqyoNG9i71nX7f\n1ca7IxKc3uHQmiq0WhSoHX9VZOBl2Kj2cryCmg8XzAtfNfHy4MpEuIzMuti4xCXS\nc7SHAkEAqej5R9ydCLPedP3HTusoKTlqxHCkv54X4/xYjFenYUUVQcgnJfoBL/F7\nRLkDqtQatqVioX9x8AOylcyR2jH+EQJATf5xdWjsCAR4su3xnQMHl+Zko+QHWvRx\nYBcmcAd2smzXeVGKAvnDcJB4vhNj5trugPxlRBI5g/KEWx9TyjUPOQJBAK9T1LCq\nL3PiQvO6TCFmfN8xvBZF2GHvTTc+8MmhnLgG3Nw+LTpSjO0xWVysD1wcFC0MYRx8\neVN0SFjJ1rMnjr0=\n-----END PRIVATE KEY-----";
+  let bases = ['http://198.16.60.4:6688', 'http://198.16.60.3:6688'];
+  let baseIdx = 0;
+  const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/122 Mobile Safari/537.36';
+
+  function str(v) { return v === undefined || v === null ? '' : String(v); }
+  function keyBytes() { return crypto.createHash('md5').update(BUILD_TIME + '^~!@#[-' + PK_ID).digest(); }
+  function encBody(obj) {
+    const iv = crypto.randomBytes(16);
+    const c = crypto.createCipheriv('aes-128-cbc', keyBytes(), iv);
+    const ct = Buffer.concat([c.update(Buffer.from(JSON.stringify(obj), 'utf8')), c.final()]);
+    return Buffer.concat([iv, ct]).toString('base64').replace(/=+$/, '');
+  }
+  function decResp(t) {
+    const marker = 'eGRkYXBwc2VjcmV0a2V5';
+    const i = t.indexOf(marker);
+    if (i < 0) throw new Error('marker not found');
+    const left = t.slice(0, i);
+    const suffix = t.slice(i + marker.length);
+    const j = parseInt(Buffer.from(suffix, 'base64').toString('utf8'), 10);
+    if (!j || j >= left.length) throw new Error('prefix len invalid ' + j);
+    const numeric = Buffer.from(left.slice(0, j), 'base64').toString('utf8');
+    const nums = numeric.split('0x').filter(Boolean).map(function (x) { return parseInt(x, 10); }).reverse();
+    const prefix = Buffer.alloc(nums.length);
+    nums.forEach(function (n, idx) {
+      let v;
+      if (idx % 2 === 0) v = n - 11;
+      else if (idx % 3 === 0) v = n - 4;
+      else if (idx % 5 === 0) v = n - 2;
+      else v = n - 3;
+      prefix[idx] = v & 0xff;
+    });
+    let b = left.slice(j).replace(/-/g, '+').replace(/_/g, '/');
+    while (b.length % 4) b += '=';
+    const raw = Buffer.concat([prefix, Buffer.from(b, 'base64')]);
+    const d = crypto.createDecipheriv('aes-128-cbc', keyBytes(), raw.subarray(0, 16));
+    const pt = Buffer.concat([d.update(raw.subarray(16)), d.final()]).toString('utf8');
+    return JSON.parse(pt);
+  }
+  async function fetchText(url, opts, timeoutMs) {
+    const ctl = new AbortController();
+    const timer = setTimeout(function () { ctl.abort(); }, timeoutMs || 20000);
+    try {
+      const r = await fetch(url, Object.assign({}, opts || {}, { signal: ctl.signal }));
+      const text = await r.text();
+      return { status: r.status, text };
+    } finally { clearTimeout(timer); }
+  }
+  async function refreshBases() {
+    const found = [];
+    for (const u of LOG_URLS) {
+      try {
+        const r = await fetchText(u, { headers: { 'User-Agent': UA } }, 15000);
+        const ct = Buffer.from(r.text.trim(), 'base64');
+        const pt = crypto.privateDecrypt({ key: RSA_KEY, padding: crypto.constants.RSA_PKCS1_PADDING }, ct).toString('utf8');
+        const arr = JSON.parse(pt);
+        if (Array.isArray(arr)) arr.forEach(function (x) { if (/^https?:\/\//.test(str(x))) found.push(str(x).replace(/\/$/, '')); });
+        log('log refresh ok', u.split('/')[2], 'found', found.length);
+      } catch (e) { warn('log refresh fail', u.split('/')[2], e && e.message); }
+    }
+    if (found.length) { bases = found; baseIdx = 0; }
+    return bases;
+  }
+  async function api(method, data) {
+    const payload = Object.assign({}, data || {});
+    if (payload.token === undefined) payload.token = '';
+    const body = encBody({ method, data: payload, csrf: Date.now() });
+    let lastErr = null;
+    for (let attempt = 0; attempt < bases.length + 1; attempt++) {
+      const base = bases[baseIdx % bases.length];
+      try {
+        const r = await fetchText(base + '/nfenzhu.php/v7/logs', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain', 'pk-id': PK_ID, platform: 'android',
+            version: '1.0.6', 'version-number': '16', 'build-time': BUILD_TIME,
+            'platform-version': '14', 'User-Agent': UA,
+          },
+          body,
+        }, 25000);
+        log('api', method, base, 'status', r.status, 'len', r.text.length);
+        if (r.text.startsWith('{')) {
+          const j = JSON.parse(r.text);
+          if (j && j.code === 999) throw new Error('api 999 ' + str(j.msg));
+          return j;
+        }
+        return decResp(r.text.trim());
+      } catch (e) {
+        lastErr = e;
+        warn('api fail', method, base, e && e.message);
+        baseIdx++;
+        if (attempt === bases.length - 1) await refreshBases();
+      }
+    }
+    throw lastErr || new Error('api failed');
+  }
+  function vodItem(v) {
+    return {
+      vod_id: str(v.vod_id), vod_name: str(v.vod_name), vod_pic: str(v.vod_pic),
+      vod_remarks: str(v.vod_remarks), vod_year: str(v.vod_year || ''),
+      vod_area: str(v.vod_area || ''), vod_actor: str(v.vod_actor || ''),
+      vod_director: str(v.vod_director || ''), vod_content: str(v.vod_blurb || v.vod_content || ''),
+      type_name: str(v.type_name || ''),
+    };
+  }
+  const FALLBACK_CLASSES = [
+    { type_id: '20', type_name: '电影' }, { type_id: '30', type_name: '剧集' },
+    { type_id: '36', type_name: '综艺' }, { type_id: '37', type_name: '动漫' },
+  ];
+  async function handleHome(req) {
+    log('home');
+    let classes = FALLBACK_CLASSES;
+    let list = [];
+    try {
+      const nav = await api('nav', {});
+      if (Array.isArray(nav.data) && nav.data.length) {
+        classes = nav.data.map(function (c) {
+          const item = { type_id: str(c.type_id), type_name: str(c.type_name) };
+          const ext = c.type_extend || {};
+          const filters = [];
+          [['class', '类型'], ['area', '地区'], ['lang', '语言'], ['year', '年份']].forEach(function (pair) {
+            const vals = str(ext[pair[0]]).split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+            if (vals.length) filters.push({ key: pair[0], name: pair[1], value: [{ n: '全部', v: '' }].concat(vals.map(function (x) { return { n: x, v: x }; })) });
+          });
+          if (filters.length) item.filters = filters;
+          return item;
+        });
+      }
+    } catch (e) { warn('nav fail, fallback classes', e && e.message); }
+    try {
+      const home = await api('index_recommend', {});
+      const sections = (home.data && home.data.videos) || [];
+      sections.forEach(function (s) { (s.vlist || []).forEach(function (v) { list.push(vodItem(v)); }); });
+      log('home sections', sections.length, 'items', list.length);
+    } catch (e) { warn('index_recommend fail', e && e.message); }
+    return { class: classes, list };
+  }
+  async function handleCategory(req) {
+    const body = (req && req.body) || {};
+    const tid = Number(body.id) || 20;
+    const page = Math.max(1, Number(body.page) || 1);
+    const f = body.filters || {};
+    log('category', tid, 'page', page, 'filters', JSON.stringify(f));
+    const r = await api('video_list', {
+      pg: page, tid,
+      class: str(f.class || ''), area: str(f.area || ''), lang: str(f.lang || ''),
+      year: str(f.year || ''), order: str(f.order || ''),
+    });
+    const list = (Array.isArray(r.data) ? r.data : []).map(vodItem);
+    log('category result', list.length, 'pagecount', r.pagecount);
+    return { list, page, pagecount: Number(r.pagecount) || 1, limit: list.length || 20, total: (Number(r.pagecount) || 1) * (list.length || 20) };
+  }
+  async function handleDetail(req) {
+    const body = (req && req.body) || {};
+    const id = Number(Array.isArray(body.id) ? body.id[0] : body.id);
+    log('detail', id);
+    const r = await api('video_detail', { id, sign_md5: SIGN_MD5, apk_path: '', apk_length: APK_LENGTH });
+    const vi = (r.data && r.data.vod_info) || {};
+    const lines = Array.isArray(vi.vod_url_with_player) ? vi.vod_url_with_player : [];
+    const froms = [];
+    const urls = [];
+    lines.forEach(function (line) {
+      if (str(line.code) === 'Ksvideo' || str(line.code) === 'Ace') { log('detail hide unresolved line', str(line.name), str(line.code)); return; }
+      const eps = str(line.url).split('#').filter(Boolean).map(function (ep) {
+        const p = ep.split('$');
+        const name = p.length > 1 ? p[0] : '播放';
+        const u = p.length > 1 ? p.slice(1).join('$') : p[0];
+        const payload = Buffer.from(JSON.stringify({ u, parse: str(line.parse_api || ''), code: str(line.code || '') }), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        return name.replace(/[#\$]/g, ' ') + '$' + payload;
+      });
+      if (eps.length) { froms.push(str(line.name || line.code || '线路').replace(/\$\$\$/g, ' ')); urls.push(eps.join('#')); }
+    });
+    log('detail lines', froms.length, froms.join('/'));
+    const item = vodItem(vi);
+    item.vod_play_from = froms.join('$$$');
+    item.vod_play_url = urls.join('$$$');
+    return { list: [item] };
+  }
+  async function handleSearch(req) {
+    const body = (req && req.body) || {};
+    const wd = str(body.wd || '').trim();
+    const page = Math.max(1, Number(body.page) || 1);
+    log('search', wd, 'page', page);
+    if (!wd) return { list: [], page, pagecount: 1, limit: 20, total: 0 };
+    const r = await api('search', { pg: page, tid: 0, text: wd });
+    const list = (Array.isArray(r.data) ? r.data : []).map(vodItem);
+    log('search result', list.length, 'pagecount', r.pagecount);
+    return { list, page, pagecount: Number(r.pagecount) || 1, limit: list.length || 20, total: (Number(r.pagecount) || 1) * (list.length || 20) };
+  }
+  async function handlePlay(req) {
+    const body = (req && req.body) || {};
+    const flag = str(body.flag || '');
+    let pid = str(body.id || '');
+    if (pid.includes('$')) pid = pid.split('$').pop();
+    let data = {};
+    try {
+      let s = pid.replace(/-/g, '+').replace(/_/g, '/');
+      while (s.length % 4) s += '=';
+      data = JSON.parse(Buffer.from(s, 'base64').toString('utf8'));
+    } catch (e) { data = { u: pid }; }
+    const u = str(data.u || pid);
+    const parseApi = str(data.parse || '');
+    const code = str(data.code || '');
+    log('play flag', flag, 'code', code, 'urlHost', (u.match(/^https?:\/\/([^\/]+)/) || [])[1] || u.slice(0, 24), 'len', u.length);
+    // 立规：真实直链 parse:0，禁止嗅探 parse:1。
+    if (parseApi && code) {
+      try {
+        const sec = await api('secret_parse_api_url', { player_code: code, url: u });
+        const secretData = str(sec && sec.data || '');
+        log('secret_parse dataLen', secretData.length);
+        if (!secretData) throw new Error('secret data empty');
+        const r = await fetchText(parseApi + encodeURIComponent(secretData), { headers: { 'User-Agent': UA } }, 25000);
+        log('parse_api status', r.status, 'len', r.text.length, 'head', r.text.slice(0, 80));
+        let pu = '';
+        try { const j = JSON.parse(r.text); pu = str(j.url || (j.data && j.data.url) || ''); } catch (e) {}
+        if (!/^https?:\/\//.test(pu)) {
+          const m = r.text.match(/https?:\/\/[^\s"'\\]+/);
+          if (m) pu = m[0];
+        }
+        pu = pu.replace(/\\u0026/g, '&');
+        if (/^https?:\/\//.test(pu)) {
+          log('play resolved host', (pu.match(/^https?:\/\/([^\/]+)/) || [])[1] || '', 'len', pu.length);
+          return { parse: 0, playUrl: '', url: pu, header: { 'User-Agent': UA } };
+        }
+        throw new Error('parse_api no url status=' + r.status + ' head=' + r.text.slice(0, 80));
+      } catch (e) {
+        warn('play resolve fail', code, e && e.message);
+        if (/^https?:\/\//.test(u)) return { parse: 0, playUrl: '', url: u, header: { 'User-Agent': UA } };
+        return { parse: 0, playUrl: '', url: '', error: '该线路解析失败，请换源' };
+      }
+    }
+    if (/^https?:\/\//.test(u)) return { parse: 0, playUrl: '', url: u, header: { 'User-Agent': UA } };
+    return { parse: 0, playUrl: '', url: '', error: '该线路解析失败，请换源' };
+  }
+  const spider = {
+    meta: { key: 'daroshog', name: 'Da RosHog', type: 3 },
+    api: async function (fastify) {
+      fastify.post('/init', async function () { log('init'); return {}; });
+      fastify.post('/home', handleHome);
+      fastify.post('/category', handleCategory);
+      fastify.post('/detail', handleDetail);
+      fastify.post('/play', handlePlay);
+      fastify.post('/search', handleSearch);
+    },
+  };
+  const origBr = $Br;
+  $Br = function () {
+    let r;
+    try { r = origBr.apply(null, arguments); } catch (e) { warn('register call fail', e && e.message); throw e; }
+    const add = function (list) {
+      try {
+        if (Array.isArray(list) && !list.some(function (s) { return s && s.meta && s.meta.key === 'daroshog'; })) {
+          list.push(spider);
+          log('registered daroshog into spider list, n=' + list.length);
+        }
+      } catch (e) { warn('register push fail', e && e.message); }
+      return list;
+    };
+    if (r && typeof r.then === 'function') return r.then(add);
+    return add(r);
+  };
+  globalThis.__DAROSHOG_TEST = { SEG, spider, api, decResp, refreshBases, handlers: { handleHome, handleCategory, handleDetail, handleSearch, handlePlay } };
+  log('loaded', SEG);
+})();
+// ===== end da-roshog-v2 =====
+// ===== dashixiong-fix-v4 (appended segment) =====
+// v160 四修（2026-12-13 实测）：旧 host app2.dsx.ac 全接口 405（域名轮换），
+// 新 host appp.dsx.ac + 版本常量 4.0.6/4006/pk com.qdsj.zxt.hzjc/build 1790053427039
+// （TVBox csp_AppV7 ext 对照 + VM 重放实证 nav/search/video_list code=1）。
+// video_detail 响应改为加密形态（同粉猪：base64 0x 数字串+marker+pass，AES 同 key 解），
+// 且 sign_md5/apk_length/apk_path 必须齐全（apk_path 空回 code=666 破解版本，实测）。
+// play 解析 RSA 旧钥仍通，逐线实测见台架。play 真实直链 parse:0，不写嗅探。
+// v113 三修：2026-12-12 实证对比——现协议 video_detail 线路与大师兄 App 截图逐项一致
+// （独家1/大师兄/独家2/独家4/独家5·2集/TX/YK/QY/独家7/独家9…），数据源没变、不用重写协议。
+// 真故障在 play：探活 httpReq 全量读 body（fetch r.text()），媒体服务器忽略 Range 时
+// 把整文件下完才返回，慢线单探活可达 132s（大师兄线实测），客户端先判失败；
+// 直链 m3u8 线（大师兄/澳门）还先串行绕 parse 主机。v3：探活只读首 8KB 即断开、
+// 全部传输硬截止（Promise.race + node 定时销毁）、直链候选与 parse 并行竞速、
+// play 总上限 12s 必返回（有候选回候选、直链回直链）。
+// v112 二修：2026-12-12 实测 API/nav/list/search/detail 全 code=1、解析与媒体仍通，
+// 但多个 parse 主机（43.248.131.198 / j.zgwanyuan.com 等）间歇 12s 超时。v1 play 串行
+// 逐个试 parse 接口、每路 httpReq 三传输各等满超时，最坏 >2 分钟，客户端先判失败。
+// v2：httpReq 超时改为全程总预算（多传输共享）；play 的 parse 接口并行竞速、
+// 首个探活通过即返回，整体软时限 16s，超时回首个候选。协议常量不变。
+// 大师兄修复（v88）：服务端实测仍活（nav/video_list/search/video_detail 全 code=1，
+// 解析接口与 RSA 解密、媒体直链均通），原实现脆弱点：
+// 1) 单传输 Se(axios) 一次失败即抛错，home 直接 500、play 返回空；
+// 2) play 探活门控过严——解析成功但媒体探活失败/超时（18s 总时限）就丢弃地址返回空。
+// 本段整体替换 dashixiong 的 api（保留 meta/名 Da 大师兄），协议常量与原包一致，
+// 传输多路兜底 Se→fetch→node:http/https 并逐路打日志，play 探活只记录不门控，
+// 解析候选逐个试、保留首个可用候选。详情 id 沿用 dsx:base64url 旧格式兼容旧收藏。
+// 日志 [dsxFix]，整段可删回滚。
+;(() => {
+'use strict';
+const SEG = 'dashixiong-fix-v4';
+const log = (...a) => { try { console.log('[dsxFix]', new Date().toISOString(), ...a); } catch (e) {} };
+const warn = (...a) => { try { console.warn('[dsxFix]', new Date().toISOString(), ...a); } catch (e) {} };
+const crypto = require('node:crypto');
+const API = 'http://appp.dsx.ac/ndsx.php/v7/logs';
+const BUILD = '1790053427039';
+const PK = 'com.qdsj.zxt.hzjc';
+const UA = 'Dart/3.11 (dart:io)';
+const HEADERS = { 'User-Agent': UA, 'Content-Type': 'text/plain', version: '4.0.6', 'version-number': '4006', 'pk-id': PK, 'build-time': BUILD, platform: 'android', 'platform-version': 'TP1A.220624.014' };
+const KEY = crypto.createHash('md5').update(BUILD + '^~!@#[-' + PK).digest();
+const RSA = Object.fromEntries(Object.entries({
+  p: 'fbc7ab9d75533e39971e41b554990a57149ea3d115298d9d17630138a40f315339b7a69c6254dde2ffed520f5ad8c48fd2ef18ffd6c97ea0ca8d7329cf0146d5',
+  q: 'f36bda059d298c1cf92fae597fcccc5ccb715e3935b485cb4185d20c6c19a3249ca195f4e604ebf1c26f08f75174e72764499d722ee2e10232f16e3aacd9f0fb',
+  dp: '7f28e1d0bd6f944eabb6d942c67e208dc85932ad273dfc4aa984141ad228e6257d51f670a6ecebbf78b81828af1e296fe5fd61a7dc87994f85dd189bb5f3941d',
+  dq: '6d86a9a2bd0464b6e4a83f9aa596509db02c6268fb712e8236093069c67a029e069bee0d333223b7b3f4a1e42612a3af65c079c756b15eecce5f3369d33c7ce1',
+  qi: '88911352f605c0254a3464d8333520eefdd06e5a985c1f88873714dfbb0764e9fa6b8e95e5e24369d6af22fb849a8c491d64f26e2fb566437b2de514838ca50b',
+}).map(([k, v]) => [k, BigInt('0x' + v)]));
+const Mi = (t) => String(t ?? '').trim();
+const TPr = (t) => Mi(t).replace(/[$#]/g, '_');
+const outPage = (t) => { const e = Math.trunc(Number(t)); return Number.isSafeInteger(e) && e > 0 ? e : 1; };
+let testTransport = null;
+
+function validUrl(t) {
+  try { const e = new URL(Mi(t)); return /^https?:$/.test(e.protocol) && !e.username && !e.password ? e.href : ''; } catch (e) { return ''; }
+}
+function cleanHeaders(t) {
+  const e = {};
+  const entries = t && typeof t === 'object' ? Object.entries(t)
+    : Mi(t).split(/\r?\n|\\n/).map((n) => { const i = n.indexOf(':'); return i > 0 ? [n.slice(0, i).trim(), n.slice(i + 1).trim()] : []; });
+  for (const [n, i] of entries) {
+    if (!n || /^(host|content-length|connection|range|cookie|authorization)$/i.test(n)) continue;
+    e[n] = String(i);
+  }
+  return e;
+}
+
+// ---- transports: each returns {status, text} ----
+async function viaSe(url, opt) {
+  const r = await Se({ url, method: opt.method || 'GET', headers: opt.headers || {}, data: opt.body,
+    responseType: 'text', timeout: opt.timeout, signal: AbortSignal.timeout(opt.timeout),
+    maxRedirects: 4, validateStatus: () => true, maxContentLength: opt.maxBytes || 4 * 1024 * 1024, maxBodyLength: opt.maxBytes || 4 * 1024 * 1024 });
+  return { status: r.status, text: typeof r.data === 'string' ? r.data : JSON.stringify(r.data) };
+}
+async function viaFetch(url, opt) {
+  const r = await fetch(url, { method: opt.method || 'GET', headers: opt.headers || {}, body: opt.body,
+    signal: AbortSignal.timeout(opt.timeout), redirect: 'follow' });
+  const cap = opt.maxBytes || 4 * 1024 * 1024;
+  if (!r.body || typeof r.body.getReader !== 'function') return { status: r.status, text: (await r.text()).slice(0, cap) };
+  const reader = r.body.getReader(); const chunks = []; let len = 0;
+  try {
+    while (len < cap) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); len += value.length;
+    }
+  } finally { try { await reader.cancel(); } catch (e) {} }
+  return { status: r.status, text: Buffer.concat(chunks.map((c) => Buffer.from(c))).subarray(0, cap).toString('utf8') };
+}
+function viaNode(url, opt) {
+  return new Promise((resolve, reject) => {
+    let u; try { u = new URL(url); } catch (e) { return reject(e); }
+    const lib = require(u.protocol === 'https:' ? 'node:https' : 'node:http');
+    const req = lib.request(u, { method: opt.method || 'GET', headers: opt.headers || {}, timeout: opt.timeout }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        return resolve(viaNode(new URL(res.headers.location, u).href, opt));
+      }
+      const cap = opt.maxBytes || 4 * 1024 * 1024;
+      const chunks = []; let len = 0; let settled = false;
+      const finish = () => { if (!settled) { settled = true; resolve({ status: res.statusCode, text: Buffer.concat(chunks).subarray(0, cap).toString('utf8') }); } };
+      res.on('data', (c) => { len += c.length; if (len <= cap) chunks.push(c); if (len >= cap) { try { res.destroy(); } catch (e) {} finish(); } });
+      res.on('end', finish);
+      res.on('error', finish);
+    });
+    const hardTimer = setTimeout(() => req.destroy(new Error('node hard deadline')), opt.timeout);
+    req.on('close', () => clearTimeout(hardTimer));
+    req.on('timeout', () => req.destroy(new Error('node transport timeout')));
+    req.on('error', reject);
+    if (opt.body) req.write(opt.body);
+    req.end();
+  });
+}
+const TRANSPORTS = [
+  ['se', () => typeof Se !== 'undefined' && Se, viaSe],
+  ['fetch', () => typeof fetch === 'function', viaFetch],
+  ['node', () => true, viaNode],
+];
+async function httpReq(url, opt = {}) {
+  const timeout = opt.timeout || 12000;
+  if (testTransport) return testTransport(url, { ...opt, timeout });
+  const deadline = Date.now() + timeout;
+  let lastErr = null;
+  const order = opt.order ? opt.order.map((n) => TRANSPORTS.find((t) => t[0] === n)).filter(Boolean) : TRANSPORTS;
+  for (const [name, avail, fn] of order) {
+    if (!avail()) continue;
+    const remain = deadline - Date.now();
+    if (remain < 800) { warn('http', opt.tag || '', 'budget exhausted before via=' + name); break; }
+    const t0 = Date.now();
+    try {
+      const r = await Promise.race([
+        fn(url, { ...opt, timeout: remain }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('hard deadline via ' + name)), remain)),
+      ]);
+      log('http', opt.tag || '', 'via=' + name, 'status=' + r.status, 'ms=' + (Date.now() - t0), 'len=' + (r.text ? r.text.length : 0));
+      if (r.status >= 200 && r.status < 400) return r;
+      lastErr = new Error('HTTP ' + r.status + ' via ' + name);
+    } catch (e) {
+      lastErr = e;
+      warn('http', opt.tag || '', 'via=' + name, 'FAIL', 'ms=' + (Date.now() - t0), e && (e.code || e.message));
+    }
+  }
+  throw lastErr || new Error('no transport');
+}
+
+function encBody(method, data) {
+  const iv = crypto.randomBytes(16);
+  const c = crypto.createCipheriv('aes-128-cbc', KEY, iv);
+  const plain = JSON.stringify({ method, data: { ...(data || {}), token: '' }, csrf: Date.now() });
+  return Buffer.concat([iv, c.update(plain), c.final()]).toString('base64url');
+}
+function decResp(t) {
+  const marker = 'eGRkYXBwc2VjcmV0a2V5';
+  const i = t.indexOf(marker);
+  if (i < 0) throw new Error('marker not found');
+  const left = t.slice(0, i);
+  const j = parseInt(Buffer.from(t.slice(i + marker.length), 'base64').toString('utf8'), 10);
+  if (!j || j >= left.length) throw new Error('prefix len invalid ' + j);
+  const nums = Buffer.from(left.slice(0, j), 'base64').toString('utf8').split('0x').filter(Boolean).map((x) => parseInt(x, 10)).reverse();
+  const prefix = Buffer.alloc(nums.length);
+  nums.forEach((n, idx) => { prefix[idx] = (idx % 2 === 0 ? n - 11 : idx % 3 === 0 ? n - 4 : idx % 5 === 0 ? n - 2 : n - 3) & 0xff; });
+  let b = left.slice(j).replace(/-/g, '+').replace(/_/g, '/');
+  while (b.length % 4) b += '=';
+  const raw = Buffer.concat([prefix, Buffer.from(b, 'base64')]);
+  const d = crypto.createDecipheriv('aes-128-cbc', KEY, raw.subarray(0, 16));
+  return JSON.parse(Buffer.concat([d.update(raw.subarray(16)), d.final()]).toString('utf8'));
+}
+async function apiCall(method, data) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const r = await httpReq(API, { method: 'POST', headers: HEADERS, body: encBody(method, data), timeout: 12000, tag: 'api:' + method + '#' + attempt });
+      let j; const txt = (r.text || '').trim();
+      try { j = txt.startsWith('{') ? JSON.parse(txt) : decResp(txt); } catch (e) { throw new Error('api resp parse fail len=' + txt.length + ' ' + e.message); }
+      log('api', method, 'code=' + j.code, 'msg=' + Mi(j.msg));
+      if (Number(j.code) !== 1) throw new Error('api code=' + j.code + ' msg=' + Mi(j.msg));
+      return j;
+    } catch (e) { lastErr = e; warn('api', method, 'attempt=' + attempt, 'FAIL', e && e.message); }
+  }
+  throw lastErr;
+}
+
+function modpow(t, e, r) { let n = 1n; for (t %= r; e > 0n; e >>= 1n, t = (t * t) % r) if (e & 1n) n = (n * t) % r; return n; }
+function rsaDecrypt(t) {
+  if (t && typeof t === 'object') return t;
+  const e = Mi(t);
+  if (/^[\[{]/.test(e)) return JSON.parse(e);
+  if (validUrl(e)) return { url: e };
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(e) || e.length % 4 === 1) throw new Error('parse resp encoding invalid');
+  const r = Buffer.from(e, 'base64');
+  if (!r.length || r.length % 128 || r.length > 16384) throw new Error('parse resp block invalid');
+  const { p, q, dp, dq, qi } = RSA; const c = [];
+  for (let u = 0; u < r.length; u += 128) {
+    const x = BigInt('0x' + r.subarray(u, u + 128).toString('hex'));
+    if (x >= p * q) throw new Error('parse resp block invalid');
+    const l = modpow(x, dp, p), d = modpow(x, dq, q), f = (((l - d) % p) + p) % p;
+    const buf = Buffer.from((d + q * ((qi * f) % p)).toString(16).padStart(256, '0'), 'hex');
+    const h = buf.indexOf(0, 2);
+    if (buf[0] !== 0 || ![1, 2].includes(buf[1]) || h < 10) throw new Error('parse resp padding invalid');
+    c.push(buf.subarray(h + 1));
+  }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(c)));
+}
+function extractMedia(t) {
+  if (Array.isArray(t)) { for (const e of t) { const r = extractMedia(e); if (r) return r; } return null; }
+  if (typeof t === 'string') return validUrl(t) ? { url: validUrl(t), headers: {} } : null;
+  if (!t || typeof t !== 'object') return null;
+  if (t.code != null && ![1, 200].includes(Number(t.code))) return null;
+  if (validUrl(t.url)) return { url: validUrl(t.url), headers: cleanHeaders(t.headers || t.header) };
+  return t.data ? extractMedia(t.data) : null;
+}
+const vodItem = (t) => ({ vod_id: Mi(t.vod_id), vod_name: Mi(t.vod_name), vod_pic: Mi(t.vod_pic), vod_remarks: Mi(t.vod_remarks || t.vod_state) });
+function listResult(t, page) {
+  const r = (Array.isArray(t.data) ? t.data : []).filter((i) => i && i.vod_id && i.vod_name).map(vodItem);
+  const n = Math.max(1, Number(t.limit) || 21);
+  return { page: outPage(t.page || page), pagecount: Math.max(1, Number(t.pagecount) || Math.ceil((Number(t.total) || r.length) / n)), limit: n, total: Math.max(0, Number(t.total) || r.length), list: r };
+}
+const FALLBACK_CLASS = [
+  { type_id: '1', type_name: '电影' }, { type_id: '2', type_name: '剧集' },
+  { type_id: '3', type_name: '综艺' }, { type_id: '4', type_name: '动漫' },
+  { type_id: '63', type_name: '短剧' }, { type_id: '64', type_name: 'AI漫剧' },
+  { type_id: '62', type_name: '少儿' },
+];
+
+async function home() {
+  try {
+    const t = await apiCall('nav');
+    const e = [], r = {};
+    for (const n of Array.isArray(t.data) ? t.data : []) {
+      const i = Mi(n && n.type_id), s = Mi(n && n.type_name);
+      if (!i || !s || i === '58') continue;
+      e.push({ type_id: i, type_name: s }); r[i] = [];
+      for (const a of ['class', 'area', 'lang', 'year']) {
+        const o = Mi(n.type_extend && n.type_extend[a]).split(',').map(Mi).filter((c) => c && !/^全部/.test(c));
+        if (o.length) r[i].push({ key: a, name: '', init: '', value: [{ n: '全部', v: '' }, ...[...new Set(o)].map((c) => ({ n: c, v: c }))] });
+      }
+    }
+    log('home classes=' + e.length);
+    return { class: e.length ? e : FALLBACK_CLASS, filters: r };
+  } catch (e) {
+    warn('home FAIL, fallback classes', e && e.message);
+    return { class: FALLBACK_CLASS, filters: {} };
+  }
+}
+async function category(req) {
+  const e = (req && req.body) || {}, r = e.filters || {}, n = outPage(e.page);
+  try {
+    const i = await apiCall('video_list', { tid: Mi(r.cateId ?? e.id), pg: n, class: Mi(r.class), area: Mi(r.area), year: Mi(r.year), lang: Mi(r.lang), order: 'time' });
+    const res = listResult(i, n);
+    log('category tid=' + Mi(r.cateId ?? e.id), 'page=' + n, 'list=' + res.list.length, 'total=' + res.total);
+    return res;
+  } catch (err) { warn('category FAIL', err && err.message); return { page: n, pagecount: n, limit: 21, total: 0, list: [] }; }
+}
+async function search(req) {
+  const e = (req && req.body) || {}, r = outPage(e.page), n = Mi(e.wd);
+  if (!n) return { page: r, pagecount: r, list: [] };
+  try {
+    const res = listResult(await apiCall('search', { text: n, pg: r }), r);
+    log('search wd=' + n, 'list=' + res.list.length, 'total=' + res.total);
+    return res;
+  } catch (err) { warn('search FAIL', err && err.message); return { page: r, pagecount: r, list: [] }; }
+}
+async function detail(req) {
+  const e = req && req.body && req.body.id;
+  const r = Mi(Array.isArray(e) ? e[0] : e);
+  if (!/^\d+$/.test(r)) return { list: [] };
+  try {
+    const i = (await apiCall('video_detail', { id: r, sign_md5: '56a4bb80bd67422e9c5b48f003d445c8', apk_path: '/data/app/' + PK + '/base.apk', apk_length: 59954699 })).data;
+    const info = i && i.vod_info;
+    if (!info || Mi(info.vod_id) !== r) { warn('detail id mismatch', r); return { list: [] }; }
+    const s = { ...vodItem(info) };
+    for (const u of ['vod_year', 'vod_area', 'vod_lang', 'vod_content', 'vod_actor', 'vod_director', 'type_name']) s[u] = Mi(info[u]);
+    const a = [], o = [], c = new Map();
+    for (const u of Array.isArray(info.vod_url_with_player) ? info.vod_url_with_player : []) {
+      const x = { code: Mi(u.code), parseApi: Mi(u.parse_api), extraParseApi: Mi(u.extra_parse_api),
+        secret: Mi(u.secret_parse_api_url), headers: cleanHeaders(u.headers) };
+      const l = [];
+      for (const p of Mi(u.url).split('#')) {
+        const h = p.indexOf('$'), m = p.slice(h + 1).trim();
+        if (h < 1 || !m) continue;
+        l.push(TPr(p.slice(0, h)) + '$' + 'dsx:' + Buffer.from(JSON.stringify({ ...x, url: m })).toString('base64url'));
+      }
+      if (!l.length) continue;
+      const d = TPr(u.name || u.code || '线路'), f = (c.get(d) || 0) + 1;
+      c.set(d, f); a.push(d + (f > 1 ? '(' + f + ')' : '')); o.push(l.join('#'));
+    }
+    s.vod_play_from = a.join('$$$'); s.vod_play_url = o.join('$$$');
+    log('detail id=' + r, 'lines=' + a.length, a.join(','));
+    return { list: [s] };
+  } catch (err) { warn('detail FAIL', err && err.message); return { list: [] }; }
+}
+async function probeMedia(url, headers) {
+  const t0 = Date.now();
+  try {
+    const r = await httpReq(url, { method: 'GET', headers: { ...headers, Range: 'bytes=0-4095' }, timeout: 4000, maxBytes: 8192, order: ['fetch', 'node', 'se'], tag: 'probe' });
+    const head = (r.text || '').slice(0, 64);
+    const ok = r.status === 200 || r.status === 206;
+    log('probe status=' + r.status, 'ms=' + (Date.now() - t0), 'hls=' + /#EXTM3U/.test(head), 'host=' + new URL(url).host);
+    return ok;
+  } catch (e) {
+    warn('probe FAIL ms=' + (Date.now() - t0), e && (e.code || e.message), 'host=' + (() => { try { return new URL(url).host; } catch (_) { return '?'; } })());
+    return false;
+  }
+}
+async function play(req) {
+  const empty = { parse: 0, url: '', header: {} };
+  const r = Mi(req && req.body && req.body.id);
+  let i = null;
+  try {
+    if (r.startsWith('dsx:') && r.length <= 65536) i = JSON.parse(Buffer.from(r.slice(4), 'base64url'));
+    else if (validUrl(r) && /\.(m3u8|mp4|mkv|mov)(?:[?#]|$)/i.test(r)) i = { url: r };
+  } catch (e) { warn('play id parse FAIL', e && e.message); }
+  if (!i || typeof i.url !== 'string' || !i.url) { warn('play bad id'); return empty; }
+  const baseHeaders = { 'User-Agent': UA, ...cleanHeaders(i.headers) };
+  const candidates = [];
+  const isDirect = !!(validUrl(i.url) && /\.(m3u8|mp4|mkv|mov)(?:[?#]|$)/i.test(i.url));
+  const t0 = Date.now();
+  const consider = async (media, source) => {
+    if (!media || !media.url) return null;
+    const headers = { ...baseHeaders, ...cleanHeaders(media.headers) };
+    const ok = await probeMedia(media.url, headers);
+    const cand = { parse: 0, url: media.url, header: headers };
+    candidates.push(cand);
+    log('play candidate source=' + source, 'probeOk=' + ok, 'host=' + new URL(media.url).host, 'ms=' + (Date.now() - t0));
+    return ok ? cand : null;
+  };
+  const tasks = [];
+  if (isDirect) tasks.push(consider({ url: i.url, headers: {} }, 'direct').catch(() => null));
+  if (i.secret) {
+    tasks.push((async () => {
+      try {
+        const o = await apiCall('secret_parse_api_url', { url: i.url, player_code: Mi(i.code) });
+        return await consider(extractMedia(o.data), 'secret');
+      } catch (e) { warn('play secret FAIL', e && e.message); return null; }
+    })());
+  } else {
+    const apis = [...new Set([i.parseApi, ...Mi(i.extraParseApi).split(/\r?\n/)].map(Mi).filter(validUrl))].slice(0, 4);
+    log('play code=' + Mi(i.code), 'parseApis=' + apis.length, 'direct=' + isDirect, 'parallel race cap=12s');
+    for (const a of apis) {
+      tasks.push((async () => {
+        try {
+          const u = a.includes('{url}') ? a.split('{url}').join(encodeURIComponent(i.url)) : a + encodeURIComponent(i.url);
+          const resp = await httpReq(u, { method: 'GET', headers: { 'User-Agent': UA }, timeout: 7000, maxBytes: 262144, tag: 'parse' });
+          return await consider(extractMedia(rsaDecrypt(resp.text)), 'parse:' + new URL(a).host);
+        } catch (e) { warn('play parse FAIL', a.slice(0, 60), e && e.message); return null; }
+      })());
+    }
+  }
+  const hit = await new Promise((resolve) => {
+    let pending = tasks.length, done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    if (!pending) return finish(null);
+    const timer = setTimeout(() => { log('play cap 12s reached, candidates=' + candidates.length); finish(null); }, 12000);
+    for (const t of tasks) t.then((h) => {
+      if (h) { clearTimeout(timer); log('play return race winner ms=' + (Date.now() - t0), 'host=' + new URL(h.url).host); finish(h); }
+      else if (--pending === 0) { clearTimeout(timer); finish(null); }
+    });
+  });
+  if (hit) return hit;
+  if (candidates.length) {
+    log('play return first candidate despite probe fail ms=' + (Date.now() - t0), 'candidates=' + candidates.length, 'host=' + new URL(candidates[0].url).host);
+    return candidates[0];
+  }
+  if (isDirect) {
+    log('play return direct url unprobed ms=' + (Date.now() - t0), 'host=' + new URL(i.url).host);
+    return { parse: 0, url: i.url, header: baseHeaders };
+  }
+  warn('play no candidate ms=' + (Date.now() - t0));
+  return empty;
+}
+
+const api = async (t) => {
+  t.post('/init', async () => ({}));
+  t.post('/home', home);
+  t.post('/category', category);
+  t.post('/search', search);
+  t.post('/detail', detail);
+  t.post('/play', play);
+};
+try {
+  const origBr = $Br;
+  if (typeof origBr === 'function') {
+    $Br = function (ctx) {
+      const r = origBr.apply(this, arguments);
+      if (r && typeof r.then === 'function') {
+        return r.then((list) => {
+          try {
+            const entry = Array.isArray(list) ? list.find((s) => s && s.meta && s.meta.key === 'dashixiong') : null;
+            if (entry && entry.api !== api) {
+              entry.api = api;
+              log('dashixiong api replaced, name kept=' + entry.meta.name, 'spiders=' + list.length);
+            } else if (!entry) warn('dashixiong entry not found');
+          } catch (e) { warn('replace failed', e && e.message); }
+          return list;
+        });
+      }
+      return r;
+    };
+    log('segment loaded (' + SEG + '), $Br wrapped');
+  } else warn('segment loaded but $Br not a function, wrap skipped');
+} catch (e) { warn('segment load failed', e && e.message); }
+globalThis.__DSXFIX_TEST = { SEG, api, setTransport: (fn) => { testTransport = fn; } };
+})();
+// ===== pan-lyric-roma-v6 (appended segment, v166) =====
+// Apple Music 网盘歌单歌词三行：韩文 / 发音 / 中文（Kimura 2026-12-14，
+// v162 按效果图左对齐放大：原版容器 text-align:center、.ly padding 8/12、
+// ly-roma/ly-trans 居中 margin12+padding4+scale(.96) 且仅 11-13px，故发音
+// 没和歌词对齐、字号偏小。v2 注入样式：三行同左边界左对齐，主行当前
+// 34px 白粗、发音/中文当前 19px 灰（约主行 55%），组内紧凑、组间大间隔。
+// 照 AOA《短发》视频形态）。实测现状：播放器原版已有 ly-roma/ly-trans
+// 渲染与 attachLyricTranslations，但 showRoma 默认关（aq_show_roma 默认
+// "0"），且渲染顺序是翻译在发音前；歌词源实测（AOA 단발머리）：网易
+// tlyric 有中文翻译、romalrc 为空；QQ PlayLyricInfo roma 为加密 hex 且
+// 原版 normalizeQQLyricPayload 直接丢弃 roma 字段、该歌 trans 为空。
+// 故发音行本地生成：韩文音节分解罗马音转写（收音中和+连音），有平台
+// roma 时优先平台 roma；中文翻译走原版 trans 不动。默认开 showRoma+
+// showTrans，DOM 顺序调成发音在翻译前。注入方式同 pan-playlist：改
+// DshBundledWeb 快照 app.js + 版本号破缓存，整段可删。日志 [panLyRoma]。
+// v164 日语+英语发音行（Kimura 2026-12-14）：日语假名本地 Hepburn 转写
+// （促音/长音/拗音/ん同化/助词はへを），汉字读音本地无词典、保留汉字，
+// 跨网易 romalrc 有则优先平台罗马音（含汉字读音）；英语音标走免费词典
+// api.dictionaryapi.dev（实测 CORS *、200，love/heart 有 phonetic），
+// 按词查+localStorage 缓存+并发6，异步插 DOM。翻译有就显示没就不显示，
+// 三行样式同 v163 不变。
+// v165 逐字高亮+罗马音跟随（Kimura 视频 2026-12-14）：原版已有 KTV
+// 逐字扫（buildWordFrames+applyKtvWordMasks，.ly-w sung/cur+--w-prog），
+// 但罗马音行只整行 is-on 不跟唱，且英文空格唱到丢——根因 _ktvSplitUnits
+// 把空白 unit 过滤掉，frames 拼接成 CauseifIwant。v5 钩 applyKtvWordMasks：
+// 按 line.text 对齐 frames 补回词间空格；罗马音按原文词组（韩 eojeol/
+// 英单词/IPA 词数相等时逐词对应，词数不等如日语按字符比例）同步
+// sung/cur 高亮，未唱暗、唱到亮。当前句未唱字 dim 压到 .42 拉开对比，
+// 非当前句保持 v163 的 .68 可读灰。
+// v163 四修（对效果图实测，图 1152x2048，字形行距量测）：
+// 1) 中文行没了：QQ PlayLyricInfo 请求没带 trans:1，实测 AOA 同 mid
+//    原参数 trans=0 字节、加 trans:1/trans_t:0 后 trans=2920 字节；
+//    注入时给 mkBody 参数补 trans。主源仍无翻译时再跨网易补并插 DOM。
+// 2) 韩文空格丢：line.text 有空格（发音行有空格为证），KTV 逐字 span
+//    在 .ly white-space:nowrap 下空格 token 被折叠；改 pre-wrap 保留。
+// 3) 非当前发音太暗：原 opacity .32 x dim .38 约 12% 白；效果图副行
+//    灰度 168-185/255，改副行恒 #a8a8a8 opacity .95、dim 抬到 .68。
+// 4) 组间空行：效果图中文底到下一句韩文顶 134 图px，按主行 34px
+//    折算 49 CSS px；.ly padding-top 18->41，组内发音 margin-top 11、
+//    中文 margin-top 7（字形距 20/15px 对效果图 21/15px）。
+(function () {
+  if (globalThis.__PANLYROMA_V6) return;
+  globalThis.__PANLYROMA_V6 = true;
+  const SEG = 'pan-lyric-roma-v6';
+  const log = function () {
+    const a = ['[panLyRoma]'].concat(Array.prototype.map.call(arguments, function (x) { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } }));
+    try { console.log.apply(console, a); } catch (e) {}
+  };
+  const warn = function () {
+    const a = ['[panLyRoma]'].concat(Array.prototype.map.call(arguments, function (x) { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } }));
+    try { console.warn.apply(console, a); } catch (e) {}
+  };
+
+  // helpers 工厂：前端 patch 序列化时全部同作用域定义，避免自由变量
+  // 跨作用域 ReferenceError（v165 钩子跟随真机失效根因，异常被 catch 吞）
+  function panLyHelpers() {
+  // 韩文罗马音转写（自包含，前端 patch 与台架共用同一函数）
+  function romanizeHangul(text) {
+    var CHO = ['g','kk','n','d','tt','r','m','b','pp','s','ss','','j','jj','ch','k','t','p','h'];
+    var JUNG = ['a','ae','ya','yae','eo','e','yeo','ye','o','wa','wae','oe','yo','u','wo','we','wi','yu','eu','ui','i'];
+    // 收音中和后发音：ㄱㄲㅋ=k ㄴ=n ㄷㅅㅆㅈㅊㅌㅎ=t ㄹ=l ㅁ=m ㅂㅍ=p ㅇ=ng
+    var JONG = ['','k','k','k','n','n','n','t','l','k','m','l','l','l','p','l','m','p','p','t','t','ng','t','t','k','t','p','t'];
+    // 连音时收音移到下一音节作声母的发音（ㅇ 不连、双收音取后一）
+    var JONG_LIAISON = ['','g','kk','g','n','nj','nh','d','r','lg','m','lb','ls','lt','lp','lh','m','b','bs','s','ss','ng','j','ch','k','t','p','h'];
+    var s = String(text || '');
+    if (!/[\uac00-\ud7a3]/.test(s)) return '';
+    var out = '';
+    var prevJong = 0; // 上一音节收音索引，待连音判定
+    var flushPrev = function () { if (prevJong) { out += JONG[prevJong]; prevJong = 0; } };
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i);
+      if (code >= 0xac00 && code <= 0xd7a3) {
+        var n = code - 0xac00;
+        var cho = Math.floor(n / 588), jung = Math.floor((n % 588) / 28), jong = n % 28;
+        if (prevJong && cho === 11 && prevJong !== 21) {
+          // 连音：收音作下一音节声母（如 먹어 meogeo、읽어 ilgeo 近似）
+          var lia = JONG_LIAISON[prevJong];
+          if (lia.length > 1 && prevJong >= 3 && prevJong <= 18) { var keep = {3:'k',5:'n',6:'n',9:'l',10:'m',11:'l',12:'l',13:'l',14:'p',15:'l',18:'p'}[prevJong] || ''; out += keep; lia = lia.slice(keep ? lia.length - 1 : 0); if (prevJong === 9) lia = 'g'; if (prevJong === 3) lia = 's'; }
+          out += lia;
+          prevJong = 0;
+        } else {
+          flushPrev();
+          out += CHO[cho];
+        }
+        out += JUNG[jung];
+        prevJong = jong;
+      } else {
+        flushPrev();
+        out += s.charAt(i);
+      }
+    }
+    flushPrev();
+    return out.replace(/\s+/g, ' ').trim();
+  }
+
+
+  // 日语罗马音转写 v6（汉字词典+单字读音，罗马音行不留汉字；Kimura
+  // 2026-12-14 真机：思い出も愛でも/真似/転んでも起き上がって 汉字残留。
+  // 词典最长匹配优先，单字读音兜底，未知汉字丢弃保证无汉字；
+  // 平台 romalrc 有则优先覆盖，见 panFetchTrans。）
+  var PAN_JP_WORDS = ("名:na,誓う:chikau,誓って:chikatte,泣いた:naita,止まらない:tomaranai,下:shita,上:ue,中:naka,前:mae,高い:takai,低い:hikui,長い:nagai,短い:mijikai,重い:omoi,軽い:karui,早い:hayai,速い:hayai,遅い:osoi,近い:chikai,遠い:tooi,明るい:akarui,暗い:kurai,深い:fukai,浅い:asai,思い出:omoide,思い:omoi,思う:omou,思って:omotte,思った:omotta,思えば:omoeba,愛して:aishite,愛:ai,恋して:koishite,恋人:koibito,恋:koi,真似:mane,転んで:koronde,転ぶ:korobu,転んだ:koronda,起き上がって:okiagatte,起き上がる:okiagaru,起きて:okite,起きる:okiru,起きた:okita,駆ける:kakeru,駆けて:kakete,私たち:watashitachi,私:watashi,僕ら:bokura,僕:boku,俺:ore,君たち:kimitachi,君:kimi,あなた:anata,誰か:dareka,誰:dare,何か:nanika,何も:nanimo,何:nani,全て:subete,全部:zenbu,空:sora,海:umi,山:yama,川:kawa,森:mori,街:machi,町:machi,道:michi,場所:basho,時間:jikan,世界:sekai,未来:mirai,過去:kako,明日:ashita,昨日:kinou,今日:kyou,今夜:konya,夜中:yonaka,夜:yoru,朝日:asahi,朝:asa,昼:hiru,夕方:yuugata,春:haru,夏:natsu,秋:aki,冬:fuyu,花火:hanabi,花:hana,星空:hoshizora,星:hoshi,月明かり:tsukiakari,月:tsuki,太陽:taiyou,光:hikari,影:kage,風:kaze,雨:ame,雪:yuki,雲:kumo,虹:niji,夢:yume,心:kokoro,気持ち:kimochi,声:koe,歌:uta,言葉:kotoba,涙:namida,笑顔:egao,笑って:waratte,笑う:warau,泣いて:naite,泣く:naku,手紙:tegami,手:te,目:me,瞳:hitomi,唇:kuchibiru,髪:kami,顔:kao,体:karada,胸:mune,背中:senaka,肩:kata,指:yubi,足:ashi,力:chikara,命:inochi,人生:jinsei,運命:unmei,奇跡:kiseki,永遠:eien,瞬間:shunkan,季節:kisetsu,景色:keshiki,写真:shashin,記憶:kioku,約束:yakusoku,秘密:himitsu,嘘:uso,本当:hontou,真実:shinjitsu,自由:jiyuu,希望:kibou,願い:negai,祈り:inori,勇気:yuuki,優しさ:yasashisa,優しい:yasashii,強さ:tsuyosa,強い:tsuyoi,弱い:yowai,美しい:utsukushii,可愛い:kawaii,懐かしい:natsukashii,寂しい:sabishii,悲しい:kanashii,嬉しい:ureshii,楽しい:tanoshii,苦しい:kurushii,痛い:itai,冷たい:tsumetai,暖かい:atatakai,温かい:atatakai,暑い:atsui,寒い:samui,眩しい:mabushii,新しい:atarashii,古い:furui,大きい:ookii,小さい:chiisai,近い:chikai,遠い:tooi,早い:hayai,速い:hayai,遅い:osoi,明るい:akarui,暗い:kurai,深い:fukai,浅い:asai,高い:takai,低い:hikui,長い:nagai,短い:mijikai,重い:omoi,軽い:karui,忙しい:isogashii,欲しい:hoshii,会いたい:aitai,会って:atte,会う:au,会えた:aeta,言って:itte,言う:iu,言った:itta,言えない:ienai,見て:mite,見る:miru,見た:mita,見える:mieru,聞いて:kiite,聞く:kiku,聞こえる:kikoeru,知って:shitte,知る:shiru,知らない:shiranai,忘れて:wasurete,忘れる:wasureru,忘れた:wasureta,覚えて:oboete,覚える:oboeru,願い:negai,願う:negau,祈って:inotte,祈る:inoru,信じて:shinjite,信じる:shinjiru,生きて:ikite,生きる:ikiru,生まれて:umarete,生まれる:umareru,死んで:shinde,死ぬ:shinu,歩いて:aruite,歩く:aruku,走って:hashitte,走る:hashiru,飛んで:tonde,飛ぶ:tobu,泳いで:oyoide,泳ぐ:oyogu,踊って:odotte,踊る:odoru,歌って:utatte,歌う:utau,叫んで:sakende,叫ぶ:sakebu,探して:sagashite,探す:sagasu,見つけて:mitsukete,見つける:mitsukeru,見つけた:mitsuketa,届いて:todoite,届く:todoku,届ける:todokeru,伝えて:tsutaete,伝える:tsutaeru,伝わる:tsutawaru,抱きしめて:dakishimete,抱きしめる:dakishimeru,抱いて:daite,抱く:daku,触れて:furete,触れる:fureru,離れて:hanarete,離れる:hanareru,離さない:hanasanai,守って:mamotte,守る:mamoru,助けて:tasukete,助ける:tasukeru,始まって:hajimatte,始まる:hajimaru,始める:hajimeru,終わって:owatte,終わる:owaru,終わらない:owaranai,続いて:tsudzuite,続く:tsudzuku,続ける:tsudzukeru,変わって:kawatte,変わる:kawaru,変えて:kaete,変える:kaeru,戻って:modotte,戻る:modoru,帰って:kaette,帰る:kaeru,帰りたい:kaeritai,行って:itte,行く:iku,行こう:ikou,来て:kite,来る:kuru,来た:kita,出て:dete,出る:deru,出会って:deatte,出会う:deau,入って:hairu,入る:hairu,開いて:aite,開く:aku,開ける:akeru,閉じて:tojite,閉じる:tojiru,落ちて:ochite,落ちる:ochiru,落ちた:ochita,上がって:agatte,上がる:agaru,下がって:sagatte,下がる:sagaru,立って:tatte,立つ:tatsu,座って:suwatte,座る:suwaru,寝て:nete,寝る:neru,眠って:nemutte,眠る:nemuru,目覚めて:mezamete,目覚める:mezameru,待って:matte,待つ:matsu,待った:matta,急いで:isoide,急ぐ:isogu,止まって:tomatte,止まる:tomaru,止めて:tomete,止める:tomeru,進んで:susunde,進む:susumu,進める:susumeru,向かって:mukatte,向かう:mukau,向いて:muite,向く:muku,振り返って:furikaette,振り返る:furikaeru,見つめて:mitsumete,見つめる:mitsumeru,微笑んで:hohoende,微笑む:hohoemu,震えて:furute,震える:furueru,揺れて:yurete,揺れる:yureru,燃えて:moete,燃える:moeru,消えて:kiete,消える:kieru,消した:keshita,照らして:terashite,照らす:terasu,輝いて:kagayaite,輝く:kagayaku,光って:hikatte,光る:hikaru,濡れて:nurete,濡れる:nureru,乾いて:kawaite,乾く:kawaku,凍って:kootte,凍る:kooru,溶けて:tokete,溶ける:tokeru,咲いて:saite,咲く:saku,散って:chitte,散る:chiru,枯れて:karete,枯れる:kareru,育って:sodatte,育つ:sodatsu,伸びて:nobite,伸びる:nobiru,広がって:hirogatte,広がる:hirogaru,響いて:hibiite,響く:hibiku,届かない:todokanai,叶って:kanatte,叶う:kanau,叶える:kanaeru,負けて:makete,負ける:makeru,勝って:katte,勝つ:katsu,頑張って:ganbatte,頑張る:ganbaru,諦めて:akiramete,諦める:akirameru,選んで:erande,選ぶ:erabu,決めて:kimete,決める:kimeru,決まった:kimatta,迷って:mayotte,迷う:mayou,悩んで:nayande,悩む:nayamu,傷ついて:kizutsuite,傷つく:kizutsuku,傷: kizu,痛み:itami,苦しみ:kurushimi,悲しみ:kanashimi,喜び:yorokobi,幸せ:shiawase,幸福:koufuku,不幸:fukou,平和:heiwa,戦争:sensou,自由:jiyuu,正義:seigi,悪:aku,神様:kamisa ma,神:kami,天使:tenshi,悪魔:akuma,魔法:mahou,奇跡:kiseki,運命:unmei,偶然:guuzen,必然:hitsuzen,理由:riyuu,意味:imi,答え:kotae,問い:toi,質問:shitsumon,問題:mondai,未来:mirai,過去:kako,現在:genzai,今:ima,昔:mukashi,いつか:itsuka,いつも:itsumo,ずっと:zutto,きっと:kitto,必ず:kanarazu,絶対:zettai,多分:tabun,きっと:kitto,本当に:hontou ni,少し:sukoshi,たくさん:takusan,全部:zenbu,みんな:minna,皆:minna,一人:hitori,二人:futari,一緒:issho,孤独:kodoku,独り:hitori,側:soba,傍:soba,隣:tonari,前:mae,後ろ:ushiro,上:ue,下:shita,中:naka,外:soto,内:uchi,右:migi,左:hidari,東:higashi,西:nishi,南:minami,北:kita,ここ:koko,そこ:soko,あそこ:asoko,どこ:doko,こちら:kochira,そちら:sochira,あちら:achira,部屋:heya,家:ie,学校:gakkou,教室:kyoushitsu,電車:densha,駅:eki,橋:hashi,島:shima,村:mura,国:kuni,故郷:furusato,ふるさと:furusato,窓:mado,ドア:doa,鍵:kagi,鏡:kagami,時計:tokei,電話:denwa,手紙:tegami,本:hon,映画:eiga,音楽:ongaku,写真:shashin,絵:e,色:iro,音:oto,声:koe,香り:kaori,味:aji,形:katachi,影:kage,光:hikari,闇:yami,夜空:yozora,星空:hoshizora,夕焼け:yuuyake,朝焼け:asayake,黄昏:tasogare,夜明け:yoake,真夜中:mayonaka,真昼:mahiru,真夏:manatsu,真冬:mafuyu,桜:sakura,梅:ume,桃:momo,薔薇:bara,百合:yuri,向日葵:himawari,紫陽花:ajisai,秋桜:kosumosu,雪景色:yukigeshiki,波:nami,潮:shio,浜:hama,砂:suna,石:ishi,岩:iwa,土:tsuchi,火:hi,水:mizu,氷:koori,炎:honoo,煙:kemuri,灰:hai,塵:chiri,星屑:hoshikuzu,銀河:ginga,宇宙:uchuu,地球:chikyuu,世界:sekai,空:sora,雲:kumo,霧:kiri,霜:shimo,露:tsuyu,雫:shizuku,雨上がり:ameagari,虹:niji,雷:kaminari,稲妻:inazuma,嵐:arashi,台風:taifuu,地震:jishin,津波:tsunami,火山:kazan,温泉:onsen,滝:taki,湖:mizumi,池:ike,泉:izumi,井戸:ido,畑:hatake,田んぼ:tanbo,庭:niwa,公園:kouen,広場:hiroba,市場:ichiba,店:mise,駅前:ekimae,交差点:kousaten,信号:shingou,坂:saka,階段:kaidan,廊下:rouka,屋上:okujou,地下:chika,塔:tou,城:shiro,寺:tera,神社:jinja,教会:kyoukai,病院:byouin,図書館:toshokan,美術館:bijutsukan,映画館:eigakan,劇場:gekijou,舞台:butai,客席:kyakuseki,拍手:hakushu,歓声:kansei,笑い声:waraigoe,泣き声:nakigoe,叫び声:sakebigoe,歌声:utagoe,話し声:hanashigoe,足音:ashioto,心臓:shinzou,鼓動:kodou,呼吸:kokyuu,息:iki,汗:ase,涙:namida,血:chi,骨:hone,肌:hada,髪:kami,爪:tsume,歯:ha,舌:shita,喉:nodo,首:kubi,肩:kata,腕:ude,肘:hiji,手首:tekubi,指先:yubisaki,背中:senaka,腰:koshi,膝:hiza,足首:ashikubi,踵:kakato,頬:hoo,額:hitai,眉:mayu,睫毛:matsuge,瞼:mabuta,鼻:hana,耳:mimi,口:kuchi,顎:ago,笑顔:egao,寝顔:negao,横顔:yokogao,素顔:sugao,表情:hyoujou,視線:shisen,眼差し:manazashi,瞳:hitomi,目元:memo to,口元:kuchimoto,手元:temoto,足元:ashimoto,胸元:munemoto,首筋:kubi suji,背筋:sesuji,髪型:kamigata,服装:fukusou,制服:seifuku,私服:shifuku,浴衣:yukata,着物:kimono,ドレス:doresu,帽子:boushi,靴:kutsu,鞄:kaban,傘:kasa,眼鏡:megane,指輪:yubiwa,首飾り:kubikazari,耳飾り:mimikazari,腕時計:udedokei,香水:kousui,化粧:keshou,口紅:kuchibeni,頬紅:hoobeni,爪先:tsumesaki,指先:yubisaki,足先:ashisaki,髪先:kamisa ki,毛先:kesaki,先:saki,後:ato,跡:ato,痕:ato,傷跡:kizuato,足跡:ashiato,手跡:teato,筆跡:hisseki,遺跡:iseki,奇跡:kiseki,軌跡:kiseki,航跡:kouseki,足跡:ashiato,追跡:tsuiseki,捜索:sousaku,探索:tansaku,冒険:bouken,旅:tabi,旅行:ryokou,旅人:tabibito,帰り道:kaerimichi,行き先:ikisaki,目的地:mokutekichi,出発:shuppatsu,到着:toucha ku,出会い:deai,別れ:wakare,再会:saikai,約束:yakusoku,誓い:chikai,願い:negai,祈り:inori,希望:kibou,絶望:zetsubou,失望:shitsubou,期待:kitai,不安:fuan,恐怖:kyoufu,驚き:odoroki,感動:kandou,感謝:kansha,謝罪:shazai,許し:yurushi,赦し:yurushi,救い:sukui,助け:tasuke,支え:sasae,守り:mamori,導き:michibiki,教え:oshie,学び:manabi,気づき:kizuki,目覚め:mezame,眠り:nemuri,夢:yume,悪夢:akumu,白昼夢:hakuchuumu,幻:maboroshi,影:kage,残像:zanzou,面影:omokage,記憶:kioku,記録:kiroku,日記:nikki,手紙:tegami,物語:monogatari,伝説:densetsu,神話:shinwa,童話:douwa,詩:shi,歌詞:kashi,旋律:senritsu,リズム:rizumu,拍子:hyoushi,音色:neiro,和音:waon,不協和音:fukyouwaon,静寂:seijaku,沈黙:chinmoku,騒音:souon,雑音:zatsuon,余韻:yoin,響き:hibiki,こだま:kodama,木霊:kodama,山彦:yamabiko,波音:namioto,雨音:amaoto,風音:kazeoto,足音:ashioto,心音:shinon,鼓動:kodou,脈拍:myakuhaku,呼吸:kokyuu,溜息:tameiki,欠伸:akubi,くしゃみ:kushami,咳:seki,笑い:warai,泣き:naki,叫び:sakebi,囁き:sasayaki,呟き:tsubuyaki,独り言:hitorigoto,寝言:negoto,うわ言:uwagoto,戯言:zaregoto,冗談:joudan,嘘:uso,真実:shinjitsu,本音:honne,建前:tatemae,秘密:himitsu,内緒:naisho,噂:uwasa,評判:hyouban,名声:meisei,名誉:meiyo,恥:haji,誇り:hokori,自尊心:jisonshin,自信:jishin,勇気:yuuki,臆病:okubyou,弱さ:yowasa,強さ:tsuyosa,優しさ:yasashisa,厳しさ:kibishisa,冷たさ:tsumetasa,暖かさ:atatakasa,温もり:nukumori,温かさ:atatakasa,涼しさ:suzushisa,寒さ:samusa,暑さ:atsusa,熱さ:atsusa,眩しさ:mabushisa,明るさ:akarusa,暗さ:kurasa,深さ:fukasa,浅さ:asasa,高さ:takasa,低さ:hikusa,長さ:nagasa,短さ:mijikasa,重さ:omosa,軽さ:karusa,速さ:hayasa,遅さ:ososa,近さ:chikasa,遠さ:toosa,大きさ:ookisa,小ささ:chiisasa,新しさ:atarashisa,古さ:furusa,美しさ:utsukushisa,可愛さ:kawaisa,懐かしさ:natsukashisa,寂しさ:sabishisa,悲しさ:kanashisa,嬉しさ:ureshisa,楽しさ:tanoshisa,苦しさ:kurushisa,痛さ:itasa,痒さ:kayusa,眠さ:nemusa,空腹:kuufuku,喉の渇き:nodo no kawaki,渇き:kawaki,飢え:ue,欲望:yokubou,欲求:yokkyuu,情熱:jounetsu,熱情:netsujou,愛情:aijou,友情:yuujou,親愛:shinai,慈愛:jiai,博愛:hakuai,恋愛:renai,片思い:kataomoi,両思い:ryouomoi,初恋:hatsukoi,失恋:shitsuren,結婚:kekkon,離婚:rikon,婚約:kon yaku,同棲:dousei,同居:doukyo,家族:kazoku,両親:ryoushin,父親:chichioya,母親:hahaoya,父:chichi,母:haha,兄:ani,姉:ane,弟:otouto,妹:imouto,息子:musuko,娘:musume,子供:kodomo,大人:otona,老人:roujin,青年:seinen,少女:shoujo,少年:shounen,女性:josei,男性:dansei,彼女:kanojo,彼:kare,友達:tomodachi,友人:yuujin,親友:shin yuu,仲間:nakama,相棒:aibou,恋人:koibito,夫婦:fuufu,夫:otto,妻:tsuma,主人:shujin,奥さん:okusan,旦那:danna,嫁:yome,婿:muko,祖父:sofu,祖母:sobo,孫:mago,親戚:shinseki,他人:tanin,知人:chijin,知り合い:shiriai,隣人:rinjin,同級生:doukyuusei,先輩:senpai,後輩:kouhai,先生:sensei,生徒:seito,学生:gakusei,教師:kyoushi,校長:kouchou,社長:shachou,部長:buchou,課長:kachou,係長:kakarichou,主任:shunin,同僚:douryou,上司:joushi,部下:buka,客:kyaku,店員:tenin,医者:isha,看護師:kangoshi,警察:keisatsu,消防士:shouboushi,運転手:untenshu,歌手:kashu,俳優:haiyuu,女優:joyuu,作家:sakka,画家:gaka,音楽家:ongakuka,詩人:shijin,芸術家:geijutsuka,職人:shokunin,農家:nouka,漁師:ryoushi,猟師:ryoushi,兵士:heishi,騎士:kishi,王子:ouji,王女:oujo,王様:ousama,女王:joou,皇帝:koutei,大臣:daijin,貴族:kizoku,平民:heimin,奴隷:dorei,自由人:jiyuujin,旅人:tabibito,放浪者:hourousha,浮浪者:furousha,乞食:kojiki,泥棒:dorobou,詐欺師:sagishi,殺人犯:satsujinhan,犯罪者:hanzais ha,被害者:higaisha,加害者:kagaisha,証人:shounin,裁判官:saibankan,弁護士:bengoshi,検察官:kensatsukan,被告:hikoku,原告:genkoku,陪審員:baishinin,刑務所:keimusho,牢屋:rouya,牢獄:rougoku,監獄:kangoku,処刑:shokei,死刑:shikei,無罪:muzai,有罪:yuuzai,罪:tsumi,罰:batsu,罰金:bakkin,賠償:baishou,謝罪:shazai,反省:hansei,後悔:koukai,懺悔:zange,告白:kokuhaku,告解:kokkai,祈り:inori,礼拝:reihai,参拝:sanpai,巡礼:junrei,修行:shugyou,悟り:satori,解脱:gedatsu,涅槃:nehan,極楽:gokuraku,地獄:jigoku,天国:tengoku,天界:tenkai,魔界:makai,冥界:meikai,霊界:reikai,現世:gense,来世:raise,前世:zense,輪廻:rinne,因果:inga,因縁:innen,宿命:shukumei,運命:unmei,天命:tenmei,寿命:jumyou,余命:yomei,命:inochi,生命:seimei,生死:seishi,生誕:seitan,誕生:tanjou,出生:shusshou,死亡:shibou,死去:shikyo,逝去:seikyo,葬式:soushiki,葬儀:sougi,墓:haka,墓地:bochi,霊園:reien,遺骨:ikotsu,遺灰:ihai,遺品:ihin,遺書:isho,遺言:yuigon,遺産:isan,相続:souzoku,継承:keishou,後継:koukei,跡継ぎ:atotsugi,世継ぎ:yotsugi,家督:katoku,家系:kakei,血統:kettou,血筋:chisuji,家柄:iegara,家風:kafuu,家訓:kakun,家宝:kahou,家業:kagyou,家事:kaji,家庭:katei,家族:kazoku,家内:kanai,家中:ienaka,家路:ieji,帰宅:kitaku,帰省:kisei,帰国:kikoku,帰還:kikan,帰り:kaeri,帰り道:kaerimichi,帰り際:kaerigiwa,帰り支度:kaerijitaku,帰り足:kaeriashi,帰り際:kaerigiwa").split(",");
+  var PAN_JP_KANJI = ("日:hi,月:tsuki,火:hi,水:mizu,木:ki,金:kane,土:tsuchi,山:yama,川:kawa,田:ta,人:hito,口:kuchi,目:me,耳:mimi,手:te,足:ashi,心:kokoro,力:chikara,女:onna,男:otoko,子:ko,大:oo,小:ko,中:naka,上:ue,下:shita,左:hidari,右:migi,前:mae,後:ato,内:uchi,外:soto,今:ima,昔:mukashi,朝:asa,昼:hiru,夜:yoru,晩:ban,春:haru,夏:natsu,秋:aki,冬:fuyu,年:toshi,時:toki,分:fun,秒:byou,週:shuu,曜:you,円:en,万:man,億:oku,千:sen,百:hyaku,十:juu,一:ichi,二:ni,三:san,四:yon,五:go,六:roku,七:nana,八:hachi,九:kyuu,零:rei,半:han,全:zen,何:nani,誰:dare,私:watashi,僕:boku,俺:ore,君:kimi,彼:kare,彼女:kanojo,父:chichi,母:haha,兄:ani,姉:ane,弟:otouto,妹:imouto,友:tomo,愛:ai,恋:koi,夢:yume,歌:uta,声:koe,音:oto,色:iro,形:kata,光:hikari,影:kage,風:kaze,雨:ame,雪:yuki,雲:kumo,空:sora,海:umi,島:shima,森:mori,林:hayashi,花:hana,草:kusa,葉:ha,枝:eda,根:ne,実:mi,種:tane,石:ishi,岩:iwa,砂:suna,波:nami,潮:shio,浜:hama,港:minato,船:fune,車:kuruma,道:michi,橋:hashi,駅:eki,店:mise,家:ie,部屋:heya,窓:mado,戸:to,鍵:kagi,鏡:kagami,時計:tokei,本:hon,紙:kami,字:ji,言葉:kotoba,話:hanashi,声:koe,涙:namida,笑:wara,泣:na,怒:ika,喜:yoro,悲:kana,苦:kuru,痛:ita,痒:kayu,眠:nemu,覚:obo,忘:wasu,思:omo,考:kanga,知:shi,見:mi,聞:ki,言:i,語:kata,読:yo,書:ka,描:ega,歌:uta,踊:odo,歩:aru,走:hashi,飛:to,泳:oyo,立:ta,座:suwa,寝:ne,起:o,寝:ne,食:ta,飲:no,買:ka,売:u,作:tsuku,使:tsuka,働:hatara,遊:aso,休:yasu,疲:tsuka,病:ya,死:shi,生:i,育:soda,老:o,若:waka,強:tsuyo,弱:yowa,美:utsuku,可愛:kawai,優:yasa,厳:kibi,冷:tsume,暖:atata,暑:atsu,寒:samu,熱:atsu,涼:suzu,明:aka,暗:kura,深:fuka,浅:asa,高:taka,低:hiku,長:naga,短:mijika,重:omo,軽:karu,早:haya,速:haya,遅:oso,近:chika,遠:too,新:atara,古:furu,忙:isoga,欲:ho,会:a,逢:a,別:waka,離:hana,守:mamo,助:tasu,始:haji,終:o,続:tsuzu,変:ka,戻:modo,帰:kae,行:i,来:ku,出:de,入:hai,開:a,閉:to,落:o,上:a,下:sa,止:to,進:susu,向:mu,振:fu,見:mi,微笑:hoho,震:fur,揺:yu,燃:mo,消:ki,照:te,輝:kagaya,光:hika,濡:nu,乾:kawa,凍:koo,溶:to,咲:sa,散:chi,枯:ka,伸:no,広:hiro,響:hibi,届:todo,伝:tsuta,抱:da,触:fu,探:saga,見:mi,願:nega,祈:ino,信:shin,生:i,死:shi,歩:aru,走:hashi,飛:to,泳:oyo,踊:odo,歌:uta,叫:sake,探:saga,届:todo,伝:tsuta,抱:da,触:fu,離:hana,守:mamo,助:tasu,始:haji,終:o,続:tsuzu,変:ka,戻:modo,帰:kae,行:i,来:ku,出:de,入:hai,開:a,閉:to,落:o,止:to,進:susu,向:mu,真:ma,似:ni,転:koro,起:o,上:a,思:omo,出:de,愛:ai,真:ma,似:ni,駆:ka,夜:yoru,空:sora,待:ma,私:watashi,君:kimi,僕:boku,俺:ore,誰:dare,何:nani,全:sube,夢:yume,心:kokoro,声:koe,歌:uta,涙:namida,笑:wara,泣:na,手:te,目:me,瞳:hitomi,唇:kuchibiru,髪:kami,顔:kao,体:karada,胸:mune,背:se,肩:kata,指:yubi,足:ashi,力:chikara,命:inochi,運:un,奇:ki,永:ei,瞬:shun,季:ki,景:ke,写:sha,記:ki,約:yaku,秘:hi,嘘:uso,本:hon,真:ma,自:ji,由:yu,希:ki,望:bou,願:nega,祈:ino,勇:yu,優:yasa,強:tsuyo,弱:yowa,美:utsuku,懐:natsu,寂:sabi,悲:kana,嬉:ure,楽:tano,苦:kuru,痛:ita,冷:tsume,暖:atata,暑:atsu,寒:samu,眩:mabu,新:atara,古:furu,大:oo,小:chi,近:chika,遠:too,早:haya,速:haya,遅:oso,明:aka,暗:kura,深:fuka,浅:asa,高:taka,低:hiku,長:naga,短:mijika,重:omo,軽:karu,忙:isoga,欲:ho,願:nega,祈:ino,信:shin,生:i,死:shi,歩:aru,走:hashi,飛:to,泳:oyo,踊:odo,歌:uta,叫:sake,探:saga,届:todo,伝:tsuta,抱:da,触:fu,離:hana,守:mamo,助:tasu,始:haji,終:o,続:tsuzu,変:ka,戻:modo,帰:kae,行:i,来:ku,出:de,入:hai,開:a,閉:to,落:o,止:to,進:susu,向:mu,振:fu,震:fur,揺:yu,燃:mo,消:ki,照:te,輝:kagaya,濡:nu,乾:kawa,凍:koo,溶:to,咲:sa,散:chi,枯:ka,伸:no,広:hiro,響:hibi,叶:kana,負:ma,勝:ka,頑:gan,張:ha,諦:akira,選:era,決:ki,迷:mayo,悩:naya,傷:kizu,痛:ita,苦:kuru,悲:kana,喜:yoro,幸:shiawa,平:hei,和:wa,戦:sen,争:arasoi,自:ji,由:yu,正:sei,義:gi,悪:aku,神:kami,天:ten,使:tsukai,魔:ma,法:hou,奇:ki,跡:ato,運:un,命:mei,偶:guu,然:zen,必:hitsu,理:ri,由:yu,意:i,味:mi,答:kota,問:to,質:shitsu,問:mon,題:dai,未:mi,来:rai,過:ka,去:ko,現:gen,在:zai,今:ima,昔:mukashi,少:suko,多:oo,全:zen,皆:minna,一:hito,二:futa,一緒:issho,孤:ko,独:doku,側:soba,傍:soba,隣:tonari,前:mae,後:ushiro,上:ue,下:shita,中:naka,外:soto,内:uchi,右:migi,左:hidari,東:higashi,西:nishi,南:minami,北:kita,部:heya,家:ie,学:gaku,校:kou,教:kyou,室:shitsu,電:den,車:sha,駅:eki,橋:hashi,島:shima,村:mura,国:kuni,故:ko,郷:kyou,窓:mado,鍵:kagi,鏡:kagami,時:toki,計:kei,電:den,話:wa,手:te,紙:kami,本:hon,映:ei,画:ga,音:on,楽:gaku,写:sha,真:shin,絵:e,色:iro,音:oto,声:koe,香:kao,味:aji,形:katachi,影:kage,光:hikari,闇:yami,夜:yoru,空:sora,星:hoshi,空:sora,夕:yuu,焼:ya,朝:asa,焼:ya,黄:ko,昏:kon,夜:yoru,明:ake,真:ma,夜:yoru,中:naka,真:ma,昼:hiru,真:ma,夏:natsu,真:ma,冬:fuyu,桜:sakura,梅:ume,桃:momo,薔薇:bara,百:yuri,合:yuri,向:himawari,日:himawari,葵:himawari,紫:ajisai,陽:ajisai,花:ajisai,秋:kosumosu,桜:kosumosu,雪:yuki,景:ke,色:shiki,波:nami,潮:shio,浜:hama,砂:suna,石:ishi,岩:iwa,土:tsuchi,火:hi,水:mizu,氷:koori,炎:honoo,煙:kemuri,灰:hai,塵:chiri,星:hoshi,屑:kuzu,銀:gin,河:ga,宇:u,宙:chuu,地:chi,球:kyuu,世:se,界:kai,空:sora,雲:kumo,霧:kiri,霜:shimo,露:tsuyu,雫:shizuku,雨:ame,上:agari,虹:niji,雷:kaminari,稲:inazuma,妻:inazuma,嵐:arashi,台:taifuu,風:taifuu,地:jishin,震:jishin,津:tsunami,波:tsunami,火:kazan,山:kazan,温:onsen,泉:onsen,滝:taki,湖:mizumi,池:ike,泉:izumi,井:ido,戸:ido,畑:hatake,田:tanbo,庭:niwa,公:kouen,園:kouen,広:hiroba,場:hiroba,市:ichiba,場:ichiba,店:mise,駅:ekimae,前:ekimae,交:kousaten,差:kousaten,点:kousaten,信:shingou,号:shingou,坂:saka,階:kaidan,段:kaidan,廊:rouka,下:rouka,屋:okujou,上:okujou,地:chika,下:chika,塔:tou,城:shiro,寺:tera,神:jinja,社:jinja,教:kyoukai,会:kyoukai,病:byouin,院:byouin,図:toshokan,書:toshokan,館:toshokan,美:bijutsukan,術:bijutsukan,館:bijutsukan,映:eigakan,画:eigakan,館:eigakan,劇:gekijou,場:gekijou,舞:butai,台:butai,客:kyakuseki,席:kyakuseki,拍:hakushu,手:hakushu,歓:kansei,声:kansei,笑:waraigoe,声:waraigoe,泣:nakigoe,声:nakigoe,叫:sakebigoe,声:sakebigoe,歌:utagoe,声:utagoe,話:hanashigoe,声:hanashigoe,足:ashioto,音:ashioto,心:shinzou,臓:shinzou,鼓:kodou,動:kodou,呼:kokyuu,吸:kokyuu,息:iki,汗:ase,涙:namida,血:chi,骨:hone,肌:hada,髪:kami,爪:tsume,歯:ha,舌:shita,喉:nodo,首:kubi,肩:kata,腕:ude,肘:hiji,手:tekubi,首:tekubi,指:yubisaki,先:yubisaki,背:senaka,中:senaka,腰:koshi,膝:hiza,足:ashikubi,首:ashikubi,踵:kakato,頬:hoo,額:hitai,眉:mayu,睫:matsuge,毛:matsuge,瞼:mabuta,鼻:hana,耳:mimi,口:kuchi,顎:ago,笑:egao,顔:egao,寝:negao,顔:negao,横:yokogao,顔:yokogao,素:sugao,顔:sugao,表:hyoujou,情:hyoujou,視:shisen,線:shisen,眼:manazashi,差:manazashi,瞳:hitomi,目:memo,元:memo,口:kuchimoto,元:kuchimoto,手:temoto,元:temoto,足:ashimoto,元:ashimoto,胸:munemoto,元:munemoto,首:kubi,筋:suji,背:sesuji,筋:sesuji,髪:kamigata,型:kamigata,服:fukusou,装:fukusou,制:seifuku,服:seifuku,私:shifuku,服:shifuku,浴:yukata,衣:yukata,着:kimono,物:kimono,帽:boushi,子:boushi,靴:kutsu,鞄:kaban,傘:kasa,眼:megane,鏡:megane,指:yubiwa,輪:yubiwa,首:kubikazari,飾:kubikazari,耳:mimikazari,飾:mimikazari,腕:udedokei,時:udedokei,計:udedokei,香:kousui,水:kousui,化:keshou,粧:keshou,口:kuchibeni,紅:kuchibeni,頬:hoobeni,紅:hoobeni,爪:tsumesaki,先:tsumesaki,指:yubisaki,先:yubisaki,足:ashisaki,先:ashisaki,髪:kamisa,先:ki,毛:kesaki,先:kesaki,先:saki,後:ato,跡:ato,痕:ato,傷:kizuato,跡:kizuato,足:ashiato,跡:ashiato,手:teato,跡:teato,筆:hisseki,跡:hisseki,遺:iseki,跡:iseki,奇:kiseki,跡:kiseki,軌:kiseki,跡:kiseki,航:kouseki,跡:kouseki,追:tsuiseki,跡:tsuiseki,捜:sousaku,索:sousaku,探:tansaku,索:tansaku,冒:bouken,険:bouken,旅:tabi,旅:ryokou,行:ryokou,旅:tabibito,人:tabibito,帰:kaerimichi,道:kaerimichi,行:ikisaki,先:ikisaki,目:mokutekichi,的:mokutekichi,地:mokutekichi,出:shuppatsu,発:shuppatsu,到:toucha,着:ku,出:deai,会:deai,別:wakare,再:saikai,会:saikai,約:yakusoku,束:yakusoku,誓:chikai,願:negai,祈:inori,希:kibou,望:kibou,絶:zetsubou,望:zetsubou,失:shitsubou,望:shitsubou,期:kitai,待:kitai,不:fuan,安:fuan,恐:kyoufu,怖:kyoufu,驚:odoroki,感:kandou,動:kandou,感:kansha,謝:kansha,謝:shazai,罪:shazai,許:yurushi,赦:yurushi,救:sukui,助:tasuke,支:sasae,守:mamori,導:michibiki,教:oshie,学:manabi,気:kizuki,付:kizuki,目:mezame,覚:mezame,眠:nemuri,夢:yume,悪:akumu,夢:akumu,白:hakuchuumu,昼:hakuchuumu,夢:hakuchuumu,幻:maboroshi,影:kage,残:zanzou,像:zanzou,面:omokage,影:omokage,記:kioku,憶:kioku,記:kiroku,録:kiroku,日:nikki,記:nikki,手:tegami,紙:tegami,物:monogatari,語:monogatari,伝:densetsu,説:densetsu,神:shinwa,話:shinwa,童:douwa,話:douwa,詩:shi,歌:kashi,詞:kashi,旋:senritsu,律:senritsu,拍:hyoushi,子:hyoushi,音:neiro,色:neiro,和:waon,音:waon,不:fukyouwaon,協:fukyouwaon,和:fukyouwaon,音:fukyouwaon,静:seijaku,寂:seijaku,沈:chinmoku,黙:chinmoku,騒:souon,音:souon,雑:zatsuon,音:zatsuon,余:yoin,韻:yoin,響:hibiki,山:yamabiko,彦:yamabiko,波:namioto,音:namioto,雨:amaoto,音:amaoto,風:kazeoto,音:kazeoto,足:ashioto,音:ashioto,心:shinon,音:shinon,鼓:kodou,動:kodou,脈:myakuhaku,拍:myakuhaku,呼:kokyuu,吸:kokyuu,溜:tameiki,息:tameiki,欠:akubi,伸:akubi,咳:seki,笑:warai,泣:naki,叫:sakebi,囁:sasayaki,呟:tsubuyaki,独:hitorigoto,言:hitorigoto,寝:negoto,言:negoto,戯:zaregoto,言:zaregoto,冗:joudan,談:joudan,嘘:uso,真:shinjitsu,実:shinjitsu,本:honne,音:honne,建:tatemae,前:tatemae,秘:himitsu,密:himitsu,内:naisho,緒:naisho,噂:uwasa,評:hyouban,判:hyouban,名:meisei,声:meisei,名:meiyo,誉:meiyo,恥:haji,誇:hokori,自:jisonshin,尊:jisonshin,心:jisonshin,自:jishin,信:jishin,勇:yuuki,気:yuuki,臆:okubyou,病:okubyou,弱:yowasa,強:tsuyosa,優:yasashisa,厳:kibishisa,冷:tsumetasa,暖:atatakasa,温:nukumori,温:atatakasa,涼:suzushisa,寒:samusa,暑:atsusa,熱:atsusa,眩:mabushisa,明:akarusa,暗:kurasa,深:fukasa,浅:asasa,高:takasa,低:hikusa,長:nagasa,短:mijikasa,重:omosa,軽:karusa,速:hayasa,遅:ososa,近:chikasa,遠:toosa,大:ookisa,小:chiisasa,新:atarashisa,古:furusa,美:utsukushisa,可:kawaisa,愛:kawaisa,懐:natsukashisa,寂:sabishisa,悲:kanashisa,嬉:ureshisa,楽:tanoshisa,苦:kurushisa,痛:itasa,痒:kayusa,眠:nemusa,空:kuufuku,腹:kuufuku,渇:kawaki,飢:ue,欲:yokubou,望:yokubou,欲:yokkyuu,求:yokkyuu,情:jounetsu,熱:jounetsu,熱:netsujou,情:netsujou,愛:aijou,情:aijou,友:yuujou,情:yuujou,親:shinai,愛:shinai,慈:jiai,愛:jiai,博:hakuai,愛:hakuai,恋:renai,愛:renai,片:kataomoi,思:kataomoi,両:ryouomoi,思:ryouomoi,初:hatsukoi,恋:hatsukoi,失:shitsuren,恋:shitsuren,結:kekkon,婚:kekkon,離:rikon,婚:rikon,婚:kon,約:yaku,同:dousei,棲:dousei,同:doukyo,居:doukyo,家:kazoku,族:kazoku,両:ryoushin,親:ryoushin,父:chichioya,親:chichioya,母:hahaoya,親:hahaoya,父:chichi,母:haha,兄:ani,姉:ane,弟:otouto,妹:imouto,息:musuko,子:musuko,娘:musume,子:kodomo,供:kodomo,大:otona,人:otona,老:roujin,人:roujin,青:seinen,年:seinen,少:shoujo,女:shoujo,少:shounen,年:shounen,女:josei,性:josei,男:dansei,性:dansei,彼:kanojo,女:kanojo,彼:kare,友:tomodachi,達:tomodachi,友:yuujin,人:yuujin,親:shin,yuu,友:yuu,仲:nakama,間:nakama,相:aibou,棒:aibou,恋:koibito,人:koibito,夫:fuufu,婦:fuufu,夫:otto,妻:tsuma,主:shujin,人:shujin,奥:okusan,旦:danna,那:danna,嫁:yome,婿:muko,祖:sofu,父:sofu,祖:sobo,母:sobo,孫:mago,親:shinseki,戚:shinseki,他:tanin,人:tanin,知:chijin,人:chijin,知:shiriai,合:shiriai,隣:rinjin,人:rinjin,同:doukyuusei,級:doukyuusei,生:doukyuusei,先:senpai,輩:senpai,後:kouhai,輩:kouhai,先:sensei,生:sensei,生:seito,徒:seito,学:gakusei,生:gakusei,教:kyoushi,師:kyoushi,校:kouchou,長:kouchou,社:shachou,長:shachou,部:buchou,長:buchou,課:kachou,長:kachou,係:kakarichou,長:kakarichou,主:shunin,任:shunin,同:douryou,僚:douryou,上:joushi,司:joushi,部:buka,下:buka,客:kyaku,店:tenin,員:tenin,医:isha,者:isha,看:kangoshi,護:kangoshi,師:kangoshi,警:keisatsu,察:keisatsu,消:shouboushi,防:shouboushi,士:shouboushi,運:untenshu,転:untenshu,手:untenshu,歌:kashu,手:kashu,俳:haiyuu,優:haiyuu,女:joyuu,優:joyuu,作:sakka,家:sakka,画:gaka,家:gaka,音:ongakuka,楽:ongakuka,家:ongakuka,詩:shijin,人:shijin,芸:geijutsuka,術:geijutsuka,家:geijutsuka,職:shokunin,人:shokunin,農:nouka,家:nouka,漁:ryoushi,師:ryoushi,猟:ryoushi,師:ryoushi,兵:heishi,士:heishi,騎:kishi,士:kishi,王:ouji,子:ouji,王:oujo,女:oujo,王:ousama,様:ousama,女:joou,王:joou,皇:koutei,帝:koutei,大:daijin,臣:daijin,貴:kizoku,族:kizoku,平:heimin,民:heimin,奴:dorei,隷:dorei,自:jiyuujin,由:jiyuujin,人:jiyuujin,旅:tabibito,人:tabibito,放:hourousha,浪:hourousha,者:hourousha,浮:furousha,浪:furousha,者:furousha,乞:kojiki,食:kojiki,泥:dorobou,棒:dorobou,詐:sagishi,欺:sagishi,師:sagishi,殺:satsujinhan,人:satsujinhan,犯:satsujinhan,犯:hanzais,罪:ha,者:ha,被:higaisha,害:higaisha,者:higaisha,加:kagaisha,害:kagaisha,者:kagaisha,証:shounin,人:shounin,裁:saibankan,判:saibankan,官:saibankan,弁:bengoshi,護:bengoshi,士:bengoshi,検:kensatsukan,察:kensatsukan,官:kensatsukan,被:hikoku,告:hikoku,原:genkoku,告:genkoku,陪:baishinin,審:baishinin,員:baishinin,刑:keimusho,務:keimusho,所:keimusho,牢:rouya,屋:rouya,牢:rougoku,獄:rougoku,監:kangoku,獄:kangoku,処:shokei,刑:shokei,死:shikei,刑:shikei,無:muzai,罪:muzai,有:yuuzai,罪:yuuzai,罪:tsumi,罰:batsu,罰:bakkin,金:bakkin,賠:baishou,償:baishou,謝:shazai,罪:shazai,反:hansei,省:hansei,後:koukai,悔:koukai,懺:zange,悔:zange,告:kokuhaku,白:kokuhaku,告:kokkai,解:kokkai,祈:inori,礼:reihai,拝:reihai,参:sanpai,拝:sanpai,巡:junrei,礼:junrei,修:shugyou,行:shugyou,悟:satori,解:gedatsu,脱:gedatsu,涅:nehan,槃:nehan,極:gokuraku,楽:gokuraku,地:jigoku,獄:jigoku,天:tengoku,国:tengoku,天:tenkai,界:tenkai,魔:makai,界:makai,冥:meikai,界:meikai,霊:reikai,界:reikai,現:gense,世:gense,来:raise,世:raise,前:zense,世:zense,輪:rinne,廻:rinne,因:inga,果:inga,因:innen,縁:innen,宿:shukumei,命:shukumei,運:unmei,命:unmei,天:tenmei,命:tenmei,寿:jumyou,命:jumyou,余:yomei,命:yomei,命:inochi,生:seimei,命:seimei,生:seishi,死:seishi,生:seitan,誕:seitan,誕:tanjou,生:tanjou,出:shusshou,生:shusshou,死:shibou,亡:shibou,死:shikyo,去:shikyo,逝:seikyo,去:seikyo,葬:soushiki,式:soushiki,葬:sougi,儀:sougi,墓:haka,墓:bochi,地:bochi,霊:reien,園:reien,遺:ikotsu,骨:ikotsu,遺:ihai,灰:ihai,遺:ihin,品:ihin,遺:isho,書:isho,遺:yuigon,言:yuigon,遺:isan,産:isan,相:souzoku,続:souzoku,継:keishou,承:keishou,後:koukei,継:koukei,跡:atotsugi,継:atotsugi,世:yotsugi,継:yotsugi,家:katoku,督:katoku,家:kakei,系:kakei,血:kettou,統:kettou,血:chisuji,筋:chisuji,家:iegara,柄:iegara,家:kafuu,風:kafuu,家:kakun,訓:kakun,家:kahou,宝:kahou,家:kagyou,業:kagyou,家:kaji,事:kaji,家:katei,庭:katei,家:kazoku,族:kazoku,家:kanai,内:kanai,家:ienaka,中:ienaka,家:ieji,路:ieji,帰:kitaku,宅:kitaku,帰:kisei,省:kisei,帰:kikoku,国:kikoku,帰:kikan,还:kikan,帰:kaeri,帰:kaerimichi,道:kaerimichi,帰:kaerigiwa,際:kaerigiwa,帰:kaerijitaku,支:kaerijitaku,度:kaerijitaku,帰:kaeriashi,足:kaeriashi,帰:kaerigiwa,際:kaerigiwa").split(",");
+  function panJpDict(list) {
+    var m = {};
+    list.forEach(function (e) { var p = e.split(':'); if (p[0] && p[1] && !m[p[0]]) m[p[0]] = p[1].replace(/\s+/g, ''); });
+    return m;
+  }
+  var PAN_JP_WORD_MAP = panJpDict(PAN_JP_WORDS);
+  var PAN_JP_KANJI_MAP = panJpDict(PAN_JP_KANJI);
+  var PAN_JP_MAXLEN = 6;
+  // 日语分词单元：{roma, start, end, space} start/end 为原文下标，逐字跟随对齐用
+  function panJpUnits(text, force) {
+    var s = String(text || '');
+    if (!force && !/[\u3040-\u30ff]/.test(s)) return [];
+    var orig = s;
+    s = s.replace(/[\u30a1-\u30f6]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x60); });
+    var DIG = {'きゃ':'kya','きゅ':'kyu','きょ':'kyo','しゃ':'sha','しゅ':'shu','しょ':'sho','ちゃ':'cha','ちゅ':'chu','ちょ':'cho','にゃ':'nya','にゅ':'nyu','にょ':'nyo','ひゃ':'hya','ひゅ':'hyu','ひょ':'hyo','みゃ':'mya','みゅ':'myu','みょ':'myo','りゃ':'rya','りゅ':'ryu','りょ':'ryo','ぎゃ':'gya','ぎゅ':'gyu','ぎょ':'gyo','じゃ':'ja','じゅ':'ju','じょ':'jo','ぢゃ':'ja','ぢゅ':'ju','ぢょ':'jo','びゃ':'bya','びゅ':'byu','びょ':'byo','ぴゃ':'pya','ぴゅ':'pyu','ぴょ':'pyo','ふぁ':'fa','ふぃ':'fi','ふぇ':'fe','ふぉ':'fo','うぃ':'wi','うぇ':'we','うぉ':'wo','ゔぁ':'va','ゔぃ':'vi','ゔぇ':'ve','ゔぉ':'vo','てぃ':'ti','でぃ':'di','とぅ':'tu','しぇ':'she','ちぇ':'che','じぇ':'je','つぁ':'tsa','つぃ':'tsi','つぇ':'tse','つぉ':'tso'};
+    var ONE = {'あ':'a','い':'i','う':'u','え':'e','お':'o','か':'ka','き':'ki','く':'ku','け':'ke','こ':'ko','が':'ga','ぎ':'gi','ぐ':'gu','げ':'ge','ご':'go','さ':'sa','し':'shi','す':'su','せ':'se','そ':'so','ざ':'za','じ':'ji','ず':'zu','ぜ':'ze','ぞ':'zo','た':'ta','ち':'chi','つ':'tsu','て':'te','と':'to','だ':'da','ぢ':'ji','づ':'zu','で':'de','ど':'do','な':'na','に':'ni','ぬ':'nu','ね':'ne','の':'no','は':'ha','ひ':'hi','ふ':'fu','へ':'he','ほ':'ho','ば':'ba','び':'bi','ぶ':'bu','べ':'be','ぼ':'bo','ぱ':'pa','ぴ':'pi','ぷ':'pu','ぺ':'pe','ぽ':'po','ま':'ma','み':'mi','む':'mu','め':'me','も':'mo','や':'ya','ゆ':'yu','よ':'yo','ら':'ra','り':'ri','る':'ru','れ':'re','ろ':'ro','わ':'wa','ゐ':'wi','ゑ':'we','を':'o','ぁ':'a','ぃ':'i','ぅ':'u','ぇ':'e','ぉ':'o','ゃ':'ya','ゅ':'yu','ょ':'yo','ゎ':'wa','ゔ':'vu'};
+    var isKanji = function (c) { return /[\u4e00-\u9fff]/.test(c || ''); };
+    var syllableAt = function (i) {
+      var two = s.substr(i, 2);
+      if (DIG[two]) return { r: DIG[two], n: 2 };
+      if (ONE[s.charAt(i)]) return { r: ONE[s.charAt(i)], n: 1 };
+      return null;
+    };
+    var units = [];
+    var pendingSpace = false;
+    var push = function (roma, start, end, space, word) {
+      if (!roma) return;
+      units.push({ roma: roma, start: start, end: end, space: !!(space || pendingSpace) && units.length > 0, word: !!word });
+      pendingSpace = false;
+    };
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (/\s/.test(c)) { pendingSpace = true; continue; }
+      // 助词分词：前为汉字/词典词、后为汉字/片假名/行尾时独立成词带空格
+      var lastU = units[units.length - 1];
+      if (lastU && (lastU.word || isKanji(orig.charAt(lastU.end - 1)))) {
+        var PART = [['でも','demo'],['では','dewa'],['には','niwa'],['とは','towa'],['から','kara'],['まで','made'],['より','yori'],['だけ','dake'],['しか','shika'],['ほど','hodo'],['など','nado'],['は','wa'],['へ','e'],['を','o'],['に','ni'],['が','ga'],['の','no'],['で','de'],['も','mo'],['と','to'],['や','ya']];
+        var partHit = null;
+        for (var pi = 0; pi < PART.length; pi++) {
+          if (s.substr(i, PART[pi][0].length) === PART[pi][0]) {
+            var after = orig.charAt(i + PART[pi][0].length);
+            if (!after || isKanji(after) || /[\u30a1-\u30f6\s、。！？!?]/.test(after)) { partHit = PART[pi]; break; }
+          }
+        }
+        if (partHit) { push(partHit[1], i, i + partHit[0].length, true, true); i += partHit[0].length - 1; continue; }
+      }
+      // 词典最长匹配（原文形，含汉字/假名混合词；单汉字词也匹配）
+      var matched = null;
+      for (var len = Math.min(PAN_JP_MAXLEN, s.length - i); len >= 1; len--) {
+        if (len === 1 && !isKanji(c)) break;
+        var w = orig.substr(i, len);
+        if (PAN_JP_WORD_MAP[w]) { matched = { r: PAN_JP_WORD_MAP[w], n: len }; break; }
+        var w2 = s.substr(i, len);
+        if (w2 !== w && PAN_JP_WORD_MAP[w2]) { matched = { r: PAN_JP_WORD_MAP[w2], n: len }; break; }
+      }
+      if (matched) { push(matched.r, i, i + matched.n, true, true); i += matched.n - 1; continue; }
+      if (isKanji(c)) {
+        var kr = PAN_JP_KANJI_MAP[c];
+        if (kr) push(kr, i, i + 1, false);
+        continue; // 未知汉字丢弃，罗马音行不留汉字
+      }
+      if (c === 'っ') {
+        var nx = syllableAt(i + 1);
+        if (nx && /^[bcdfghjklmnpqrstvwz]/.test(nx.r)) push(nx.r.indexOf('ch') === 0 ? 't' : nx.r.charAt(0), i, i + 1, false);
+        continue;
+      }
+      if (c === 'ん') {
+        var nx2 = syllableAt(i + 1);
+        push((nx2 && /^[bpm]/.test(nx2.r)) ? 'm' : 'n', i, i + 1, false);
+        continue;
+      }
+      if (c === 'ー') {
+        var last = units[units.length - 1];
+        if (last) { var m = last.roma.match(/[aiueo](?=[^aiueo]*$)/); if (m) last.roma += m[0]; last.end = i + 1; }
+        continue;
+      }
+      if ((c === 'は' || c === 'へ') && (isKanji(orig.charAt(i - 1)) || /\s/.test(orig.charAt(i - 1)) || i === s.length - 1 || /[\s、。！？!?]/.test(orig.charAt(i + 1)))) {
+        push(c === 'は' ? 'wa' : 'e', i, i + 1, false);
+        continue;
+      }
+      var sy = syllableAt(i);
+      if (sy) { var kata = /[\u30a1-\u30f6]/.test(orig.charAt(i)) && !/[\u30a1-\u30f6ー]/.test(orig.charAt(i - 1)); push(sy.r, i, i + sy.n, kata); i += sy.n - 1; continue; }
+      if (/[A-Za-z0-9]/.test(c)) { push(c, i, i + 1, false); continue; }
+      // 标点等不进罗马音行
+    }
+    return units;
+  }
+  function romanizeJapanese(text, force) {
+    var units = panJpUnits(text, force);
+    if (!units.length) return '';
+    var out = '';
+    units.forEach(function (u) { out += (u.space && out ? ' ' : '') + u.roma; });
+    return out.replace(/\s+/g, ' ').trim();
+  }
+  // 逐字跟随进度：frames 文本在 line.text 里顺序对齐得原文区间，
+  // 罗马音单元按原文区间与 frames 重叠加权；无单元对齐时按整句进度比例
+  function panFollowTokens(lineText, roma, frameTexts, frameProgs, vis) {
+    var text = String(lineText || '');
+    var ranges = [], pos = 0;
+    (frameTexts || []).forEach(function (ft, fi) {
+      var core = String(ft || '').replace(/^\s+|\s+$/g, '');
+      var at = core ? text.indexOf(core, pos) : -1;
+      if (at < 0) { ranges.push(null); return; }
+      ranges.push({ start: at, end: at + core.length, prog: Math.max(0, Math.min(1, Number(frameProgs[fi]) || 0)) });
+      pos = at + core.length;
+    });
+    var unitProg = function (start, end) {
+      var w = 0, sum = 0;
+      ranges.forEach(function (r) {
+        if (!r) return;
+        var ov = Math.min(end, r.end) - Math.max(start, r.start);
+        if (ov > 0) { w += ov; sum += ov * r.prog; }
+      });
+      return w ? sum / w : null;
+    };
+    // 日语：本地单元与罗马音行一致时逐单元对齐原文逐字进度
+    if (/[\u3040-\u30ff]/.test(text)) {
+      var units = panJpUnits(text);
+      var joined = units.map(function (u) { return (u.space ? ' ' : '') + u.roma; }).join('').trim();
+      if (units.length && joined === String(roma || '').trim()) {
+        return units.map(function (u) {
+          var p = unitProg(u.start, u.end);
+          return { text: u.roma, space: u.space, prog: p == null ? Math.max(0, Math.min(1, Number(vis) || 0)) : p };
+        });
+      }
+    }
+    var groups = panGroupProg(text, frameTexts || [], frameProgs || []);
+    return panRomaTokenProg(roma, groups, vis).map(function (t, i) {
+      return { text: t.text, space: i > 0, prog: t.prog };
+    });
+  }
+
+
+  // 英语音标转罗马音拼读（Kimura 2026-12-14：英语发音改罗马音不用音标）
+  function panIpaToRoma(ipa) {
+    var s = String(ipa || '').replace(/[\u02c8\u02cc\/\[\]]/g, '');
+    var MAP = [['t\u0283','ch'],['d\u0292','J'],['a\u026a','ai'],['a\u028a','au'],['\u0254\u026a','oi'],['e\u026a','ei'],['o\u028a','ou'],['\u0259\u028a','ou'],['\u026a\u0259','ia'],['e\u0259','ea'],['\u028a\u0259','ua'],['\u0251\u02d0','aa'],['\u0254\u02d0','oo'],['\u025c\u02d0','aa'],['i\u02d0','ii'],['u\u02d0','uu'],['\u0283','sh'],['\u0292','zh'],['\u03b8','th'],['\u00f0','z'],['\u014b','ng'],['\u0259','a'],['\u026a','i'],['\u028a','u'],['\u00e6','a'],['\u0251','a'],['\u0252','o'],['\u0254','o'],['\u028c','a'],['\u025b','e'],['\u025c','a'],['\u025d','a'],['\u0279','r'],['\u02d0','']];
+    MAP.forEach(function (m) { s = s.split(m[0]).join(m[1]); });
+    s = s.replace(/j/g, 'y').replace(/J/g, 'j');
+    return s.replace(/[^A-Za-z]/g, '').toLowerCase();
+  }
+  // 逐字帧词间空格判定：frames 文本在 line.text 里顺序对齐，后随空白即补空格
+  function panSpaceAfter(lineText, frameTexts) {
+    var text = String(lineText || '').replace(/\s+/g, ' ');
+    var out = [], pos = 0;
+    for (var i = 0; i < frameTexts.length; i++) {
+      var tok = String(frameTexts[i] || '');
+      var core = tok.replace(/^\s+|\s+$/g, '');
+      var at = core ? text.indexOf(core, pos) : -1;
+      if (at < 0) { out.push(false); continue; }
+      var end = at + core.length;
+      out.push(i < frameTexts.length - 1 && text.charAt(end) === ' ' && !/\s$/.test(tok));
+      pos = end;
+    }
+    return out;
+  }
+  // 按空格把 frames 分词组，组进度=字长加权平均
+  function panGroupProg(lineText, frameTexts, progs) {
+    var sp = panSpaceAfter(lineText, frameTexts);
+    var groups = [], cur = null;
+    for (var i = 0; i < frameTexts.length; i++) {
+      var w = Math.max(1, String(frameTexts[i] || '').replace(/\s/g, '').length);
+      if (!cur) cur = { start: i, end: i, w: 0, sum: 0 };
+      cur.end = i; cur.w += w; cur.sum += w * Math.max(0, Math.min(1, Number(progs[i]) || 0));
+      if (sp[i] || i === frameTexts.length - 1) { cur.prog = cur.w ? cur.sum / cur.w : 0; groups.push(cur); cur = null; }
+    }
+    return groups;
+  }
+  // 罗马音词进度：词数与原文词组相等逐词对应，否则按字符位置比例跟随整句进度
+  function panRomaTokenProg(roma, groups, vis) {
+    var toks = String(roma || '').split(/\s+/).filter(Boolean);
+    if (!toks.length) return [];
+    if (groups && toks.length === groups.length) {
+      return toks.map(function (t, i) { return { text: t, prog: groups[i].prog }; });
+    }
+    var total = toks.join(' ').length, acc = 0, sung = Math.max(0, Math.min(1, Number(vis) || 0)) * total;
+    return toks.map(function (t) {
+      var a = acc, b = acc + t.length; acc = b + 1;
+      var prog = sung >= b ? 1 : (sung <= a ? 0 : (sung - a) / Math.max(1, b - a));
+      return { text: t, prog: prog };
+    });
+  }
+
+    return { romanizeHangul, romanizeJapanese, panJpUnits, panFollowTokens, panIpaToRoma, panSpaceAfter, panGroupProg, panRomaTokenProg };
+  }
+  const { romanizeHangul, romanizeJapanese, panJpUnits, panFollowTokens, panIpaToRoma, panSpaceAfter, panGroupProg, panRomaTokenProg } = panLyHelpers();
+
+  // 效果图样式（前端 patch 与台架共用，序列化传入）
+  const PANLY_CSS = [
+    '#npLyrics{text-align:left!important;padding-left:28px!important;padding-right:24px!important}',
+    '#npLyrics .ly{text-align:left!important;padding:41px 0 0!important;font-size:26px!important;line-height:1.3!important;font-weight:700!important;white-space:pre-wrap!important;text-overflow:clip!important}',
+    '#npLyrics .ly .ly-w{white-space:pre-wrap!important}',
+    '#npLyrics .ly.near,#npLyrics .ly.sung{font-size:27px!important;padding:41px 0 0!important}',
+    '#npLyrics .ly.on,#npLyrics .ly.on.ly-ktv{font-size:34px!important;font-weight:800!important;padding:41px 0 0!important;line-height:1.3!important}',
+    '#npLyrics .ly-roma,#npLyrics .ly-trans{text-align:left!important;margin:0!important;padding:0!important;transform:none!important;font-size:16px!important;line-height:1.45!important;font-weight:500!important;opacity:.95!important;white-space:pre-wrap!important}',
+    '#npLyrics .ly-roma{margin-top:11px!important}',
+    '#npLyrics .ly-trans{margin-top:7px!important}',
+    '#npLyrics .ly-roma.is-on,#npLyrics .ly-trans.is-on{font-size:19px!important;opacity:1!important}',
+    'html.dark #npLyrics .ly,.np.np-ui-light #npLyrics .ly{--ly-hl:#ffffff!important;--ly-dim:rgba(255,255,255,.68)!important}',
+    'html.dark #npLyrics .ly-roma,html.dark #npLyrics .ly-trans,.np.np-ui-light #npLyrics .ly-roma,.np.np-ui-light #npLyrics .ly-trans{color:#a8a8a8!important}',
+    '.np.np-ui-dark #npLyrics .ly{--ly-hl:#1c1c1e!important;--ly-dim:rgba(28,28,30,.62)!important}',
+    '.np.np-ui-dark #npLyrics .ly-roma,.np.np-ui-dark #npLyrics .ly-trans{color:#5f5f5f!important}',
+    '#npLyrics .ly.on.ly-ktv{--ly-dim:rgba(255,255,255,.42)!important}',
+    '.np.np-ui-dark #npLyrics .ly.on.ly-ktv{--ly-dim:rgba(28,28,30,.38)!important}',
+    '#npLyrics .ly-roma .ly-rw{white-space:pre-wrap!important;color:#8a8a8a!important;-webkit-text-fill-color:#8a8a8a!important}',
+    '#npLyrics .ly-roma .ly-rw.sung{color:#ffffff!important;-webkit-text-fill-color:#ffffff!important}',
+    '#npLyrics .ly-roma .ly-rw.cur{color:transparent!important;-webkit-text-fill-color:transparent!important;background-image:linear-gradient(90deg,#ffffff calc(var(--w-prog,0)*100%),#8a8a8a calc(var(--w-prog,0)*100%))!important;-webkit-background-clip:text!important;background-clip:text!important}',
+    '.np.np-ui-dark #npLyrics .ly-roma .ly-rw{color:#9a9a9a!important;-webkit-text-fill-color:#9a9a9a!important}',
+    '.np.np-ui-dark #npLyrics .ly-roma .ly-rw.sung{color:#1c1c1e!important;-webkit-text-fill-color:#1c1c1e!important}',
+    '.np.np-ui-dark #npLyrics .ly-roma .ly-rw.cur{background-image:linear-gradient(90deg,#1c1c1e calc(var(--w-prog,0)*100%),#9a9a9a calc(var(--w-prog,0)*100%))!important}'
+
+  ].join('\n');
+
+  function panLyRomaFrontendPatch(panLyHelpers, PANLY_CSS) {
+    const { romanizeHangul, romanizeJapanese, panFollowTokens, panIpaToRoma } = panLyHelpers();
+    /* pan-lyric-roma-v6：歌词三行 原文/发音/中文（韩罗马音/日罗马音/英音标） */
+    try {
+      // 默认开罗马音+翻译（设置页开关仍可关，关后下次打开按此默认再开）
+      S.showRoma = true;
+      S.showTrans = true;
+      try { localStorage.setItem("aq_show_roma", "1"); localStorage.setItem("aq_show_trans", "1"); } catch (e) {}
+      try {
+        document.documentElement.classList.add("show-roma");
+        document.documentElement.classList.add("show-trans");
+      } catch (e) {}
+      // 效果图样式：三行左对齐同边界 + 字号放大（只改歌词三行，不动播放器其他 UI）
+      try {
+        if (!document.getElementById("panLyRomaStyle")) {
+          var st = document.createElement("style");
+          st.id = "panLyRomaStyle";
+          st.textContent = PANLY_CSS;
+          document.head.appendChild(st);
+        }
+      } catch (e) {}
+      // 跨网易补中文翻译：搜同名同歌手 -> tlyric -> 按时间贴行 -> 插 DOM
+      var panFetchTrans = function (lines) {
+        var song = null;
+        try { song = S.queue && S.queue[S.idx]; } catch (eS) {}
+        if (!song || !song.name || typeof searchNetease !== "function" || typeof API_lyricNetease !== "function") return;
+        searchNetease(song.name, 1).then(function (list) {
+          var best = null;
+          try { best = (typeof pickBestLyricMatch === "function") ? pickBestLyricMatch(list || [], song) : null; } catch (eP) {}
+          if (!best && list && list.length) best = list[0];
+          var id = best && (best.id || best.songmid);
+          if (!id) { try { console.log("[panLyRoma] transFetch no match name=" + song.name); } catch (e) {} return null; }
+          return API_lyricNetease(id);
+        }).then(function (res) {
+          if (!res || (!res.trans && !res.roma)) { try { console.log("[panLyRoma] transFetch empty"); } catch (e) {} return; }
+          _origAttach(lines, res.trans || "", res.roma || "");
+          // 平台罗马音优先：_origAttach 按时间贴行已覆盖 line.roma；
+          // 若平台 roma 仍含汉字，用本地词典重转，保证罗马音行无汉字
+          (lines || []).forEach(function (line) {
+            if (line && line.roma && /[\u4e00-\u9fff]/.test(line.roma)) {
+              var ro2 = romanizeJapanese(line.text, true) || romanizeHangul(line.text);
+              line.roma = ro2 || line.roma.replace(/[\u4e00-\u9fff]/g, "").replace(/\s+/g, " ").trim();
+            }
+          });
+          var box = document.getElementById("npLyrics");
+          var added = 0;
+          (lines || []).forEach(function (line, i) {
+            if (!line || !box) return;
+            var ly = box.querySelector('.ly[data-i="' + i + '"]');
+            if (!ly || !ly.parentNode) return;
+            // 平台罗马音（含日语汉字读音）覆盖本地假名转写
+            if (line.roma) {
+              var rm0 = box.querySelector('.ly-roma[data-i="' + i + '"]');
+              if (rm0) { if (rm0.textContent !== line.roma) rm0.textContent = line.roma; }
+              else {
+                var rm1 = document.createElement("div");
+                rm1.className = "ly-roma"; rm1.dataset.i = String(i); rm1.textContent = line.roma;
+                ly.parentNode.insertBefore(rm1, ly.nextSibling); added++;
+              }
+            }
+            if (!line.trans) return;
+            if (box.querySelector('.ly-trans[data-i="' + i + '"]')) return;
+            var tr = document.createElement("div");
+            tr.className = "ly-trans";
+            tr.dataset.i = String(i);
+            tr.textContent = line.trans;
+            var rm = box.querySelector('.ly-roma[data-i="' + i + '"]');
+            var ref = rm || ly;
+            if (ref && ref.parentNode) { ref.parentNode.insertBefore(tr, ref.nextSibling); added++; }
+          });
+          try { console.log("[panLyRoma] transFetch ok added=" + added + " roma=" + ((res.roma || "").length)); } catch (e) {}
+        }).catch(function (eC) { try { console.log("[panLyRoma] transFetch fail " + (eC && eC.message)); } catch (e) {} });
+      };
+      // 英语音标行：词典接口按词查 IPA（缓存+并发6），异步插 DOM
+      var panFetchIpa = function (lines) {
+        var words = {}, list = [];
+        (lines || []).forEach(function (line) {
+          if (!line || line.roma || !line.text) return;
+          if (/[\uac00-\ud7a3\u3040-\u30ff\u4e00-\u9fff]/.test(line.text)) return;
+          var ms = line.text.match(/[A-Za-z]+(?:'[A-Za-z]+)?/g) || [];
+          ms.forEach(function (w) { var k = w.toLowerCase(); if (!words[k]) { words[k] = 1; list.push(k); } });
+        });
+        if (!list.length) return;
+        list = list.slice(0, 160);
+        var cache = {};
+        try { cache = JSON.parse(localStorage.getItem("pan_enroma_cache") || "{}") || {}; } catch (e) { cache = {}; }
+        var todo = list.filter(function (w) { return !(w in cache); });
+        var idx = 0, done = 0;
+        var finish = function () {
+          try { localStorage.setItem("pan_enroma_cache", JSON.stringify(cache)); } catch (e) {}
+          var box = document.getElementById("npLyrics");
+          var added = 0;
+          (lines || []).forEach(function (line, i) {
+            if (!line || line.roma || !line.text || !box) return;
+            if (/[\uac00-\ud7a3\u3040-\u30ff\u4e00-\u9fff]/.test(line.text)) return;
+            var parts = line.text.split(/([A-Za-z]+(?:'[A-Za-z]+)?)/);
+            var has = false;
+            var out = parts.map(function (part) {
+              if (/^[A-Za-z]/.test(part)) { var v = cache[part.toLowerCase()]; if (v) { has = true; return v; } return part; }
+              return part;
+            }).join("").replace(/\s+/g, " ").trim();
+            if (!has || !out) return;
+            line.roma = out;
+            if (box.querySelector('.ly-roma[data-i="' + i + '"]')) return;
+            var ly = box.querySelector('.ly[data-i="' + i + '"]');
+            if (!ly || !ly.parentNode) return;
+            var rm = document.createElement("div");
+            rm.className = "ly-roma"; rm.dataset.i = String(i); rm.textContent = out;
+            ly.parentNode.insertBefore(rm, ly.nextSibling); added++;
+          });
+          try { console.log("[panLyRoma] enRomaFetch ok words=" + list.length + " fetched=" + done + " added=" + added); } catch (e) {}
+        };
+        if (!todo.length) { finish(); return; }
+        var worker = function () {
+          if (idx >= todo.length) return;
+          var w = todo[idx++];
+          fetch("https://api.dictionaryapi.dev/api/v2/entries/en/" + encodeURIComponent(w))
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) {
+              var ph = "";
+              try {
+                var e0 = d && d[0];
+                ph = (e0 && e0.phonetic) || "";
+                if (!ph && e0 && e0.phonetics) { for (var j = 0; j < e0.phonetics.length; j++) { if (e0.phonetics[j].text) { ph = e0.phonetics[j].text; break; } } }
+              } catch (e) {}
+              cache[w] = panIpaToRoma(String(ph || "").replace(/^\/+|\/+$/g, ""));
+            })
+            .catch(function () { cache[w] = ""; })
+            .then(function () { done++; if (done >= todo.length) finish(); else worker(); });
+        };
+        for (var c = 0; c < Math.min(6, todo.length); c++) worker();
+      };
+      // 无平台 roma 的韩/日文行，本地转写补发音行
+      var _origAttach = attachLyricTranslations;
+      attachLyricTranslations = function (lines, transLrc, romaLrc) {
+        var r = _origAttach(lines, transLrc, romaLrc);
+        var filled = 0, jpFilled = 0;
+        var jpSong = (lines || []).filter(function (l) { return l && /[\u3040-\u30ff]/.test(l.text || ""); }).length >= 2;
+        (lines || []).forEach(function (line) {
+          if (line && line.text && (!line.roma || /[\u4e00-\u9fff]/.test(line.roma))) {
+            var ro = romanizeHangul(line.text) || romanizeJapanese(line.text, jpSong);
+            if (ro) { line.roma = ro; filled++; if (/[\u3040-\u30ff]/.test(line.text)) jpFilled++; }
+            else if (line.roma) line.roma = line.roma.replace(/[\u4e00-\u9fff]/g, "").replace(/\s+/g, " ").trim();
+          }
+        });
+        var transN = 0, koN = 0, jpN = 0, enN = 0;
+        (lines || []).forEach(function (line) {
+          if (!line) return;
+          if (line.trans) transN++;
+          var t = line.text || "";
+          if (/[\uac00-\ud7a3]/.test(t)) koN++;
+          else if (/[\u3040-\u30ff]/.test(t)) jpN++;
+          else if (!/[\u4e00-\u9fff]/.test(t) && /[A-Za-z]{2,}/.test(t)) enN++;
+        });
+        try { console.log("[panLyRoma] attach lines=" + (lines || []).length + " romaFilled=" + filled + " jpFilled=" + jpFilled + " trans=" + transN + " ko=" + koN + " jp=" + jpN + " en=" + enN); } catch (e) {}
+        // 主源无翻译/日语汉字读音：跨网易补中文行+平台罗马音（有就显示没就不显示）
+        var foreignN = koN + jpN;
+        if (foreignN >= 2 && (transN < foreignN * 0.3 || jpN >= 2) && lines && !lines._panTransTried) {
+          lines._panTransTried = true;
+          setTimeout(function () { try { panFetchTrans(lines); } catch (eF) {} }, 50);
+        }
+        // 英语行音标（异步查词典后插行）
+        if (enN >= 2 && lines && !lines._panIpaTried) {
+          lines._panIpaTried = true;
+          setTimeout(function () { try { panFetchIpa(lines); } catch (eI) {} }, 80);
+        }
+        return r;
+      };
+      // DOM 顺序：原版翻译在发音前，调成发音在翻译前（韩文/发音/中文）
+      var reorder = function () {
+        var box = document.getElementById("npLyrics");
+        if (!box) return;
+        var trans = box.querySelectorAll(".ly-trans");
+        for (var i = 0; i < trans.length; i++) {
+          var tr = trans[i], nx = tr.nextElementSibling;
+          if (nx && nx.classList && nx.classList.contains("ly-roma") &&
+              nx.dataset && tr.dataset && nx.dataset.i === tr.dataset.i) {
+            tr.parentNode.insertBefore(nx, tr);
+          }
+        }
+      };
+      if (typeof MutationObserver !== "undefined") {
+        var timer = null;
+        var mo = new MutationObserver(function () {
+          if (timer) return;
+          timer = setTimeout(function () { timer = null; try { reorder(); } catch (e) {} }, 30);
+        });
+        var startObs = function () {
+          var box = document.getElementById("npLyrics");
+          if (box) { mo.observe(box, { childList: true, subtree: true }); reorder(); }
+          else setTimeout(startObs, 1000);
+        };
+        startObs();
+      }
+
+      // 逐字高亮跟随：补英文词间空格 + 罗马音按词同步 sung/cur
+      try {
+        if (typeof applyKtvWordMasks === "function" && typeof buildWordFrames === "function") {
+          var _origApplyKtv = applyKtvWordMasks;
+          var _panLastRoma = null;
+          applyKtvWordMasks = function (el, line, tUse) {
+            var vis = _origApplyKtv(el, line, tUse);
+            try {
+              var frames = buildWordFrames(line, tUse) || [];
+              var texts = frames.map(function (f) { return f.text || ""; });
+              var progs = frames.map(function (f) { return f.prog || 0; });
+              var spAfter = panSpaceAfter(line && line.text, texts);
+              var spans = el ? el.querySelectorAll(".ly-w") : [];
+              for (var i = 0; i < spans.length && i < texts.length; i++) {
+                var want = texts[i] + (spAfter[i] ? " " : "");
+                if (spans[i].textContent !== want) spans[i].textContent = want;
+              }
+              var box = document.getElementById("npLyrics");
+              var idx = el && el.dataset ? el.dataset.i : null;
+              var rm = (box && idx != null) ? box.querySelector('.ly-roma[data-i="' + idx + '"]') : null;
+              if (!rm && box && idx != null && line && line.roma && el.parentNode) {
+                rm = document.createElement("div");
+                rm.className = "ly-roma is-on"; rm.dataset.i = String(idx); rm.textContent = line.roma;
+                el.parentNode.insertBefore(rm, el.nextSibling);
+              }
+              if (_panLastRoma && _panLastRoma !== rm && _panLastRoma.dataset.panSig) {
+                _panLastRoma.textContent = _panLastRoma.dataset.panPlain || _panLastRoma.textContent;
+                delete _panLastRoma.dataset.panSig;
+              }
+              if (rm && line && line.roma) {
+                _panLastRoma = rm;
+                if (rm.dataset.panPlain !== line.roma) { rm.dataset.panPlain = line.roma; delete rm.dataset.panSig; }
+                var toks = panFollowTokens(line.text, line.roma, texts, progs, vis);
+                var sig = toks.map(function (t) { return (t.space ? " " : "") + t.text; }).join("|");
+                if (rm.dataset.panSig !== sig) {
+                  rm.textContent = "";
+                  toks.forEach(function (t) {
+                    var sp = document.createElement("span");
+                    sp.className = "ly-rw";
+                    sp.textContent = (t.space ? " " : "") + t.text;
+                    rm.appendChild(sp);
+                  });
+                  rm.dataset.panSig = sig;
+                }
+                var rspans = rm.querySelectorAll(".ly-rw");
+                for (var j = 0; j < rspans.length && j < toks.length; j++) {
+                  var pp = toks[j].prog;
+                  rspans[j].classList.remove("sung", "cur");
+                  rspans[j].style.removeProperty("--w-prog");
+                  if (pp >= 0.998) rspans[j].classList.add("sung");
+                  else if (pp > 0.002) { rspans[j].classList.add("cur"); rspans[j].style.setProperty("--w-prog", pp.toFixed(4)); }
+                }
+              }
+            } catch (eKtv) {}
+            return vis;
+          };
+          try { console.log("[panLyRoma] ktv follow ok space=fix romaWord=sync"); } catch (e) {}
+        }
+      } catch (eWrap) { try { console.warn("[panLyRoma] ktv follow fail", eWrap); } catch (e) {} }
+      // 独立跟随驱动（v166）：真机钩子未生效，改定时读 DOM 逐字状态
+      // （.ly.on 的 .ly-w sung/cur/--w-prog）算罗马音进度，全语言生效；
+      // 逐字升级重建丢罗马音行时在此补建。日志只打首次与异常。
+      try {
+        var _panFollowLogged = false, _panFollowErrLogged = false, _panFollowLast = null;
+        var panFollowTick = function () {
+          try {
+            var box = document.getElementById("npLyrics");
+            if (!box) return;
+            var cur = box.querySelector(".ly.on");
+            if (!cur || !cur.dataset) return;
+            var idx = parseInt(cur.dataset.i, 10);
+            var line = (typeof lyricsLines !== "undefined" && lyricsLines) ? lyricsLines[idx] : null;
+            if (!line || !line.roma) return;
+            var rm = box.querySelector('.ly-roma[data-i="' + idx + '"]');
+            if (!rm && cur.parentNode) {
+              rm = document.createElement("div");
+              rm.className = "ly-roma is-on"; rm.dataset.i = String(idx); rm.textContent = line.roma;
+              cur.parentNode.insertBefore(rm, cur.nextSibling);
+              try { console.log("[panLyRoma] follow roma row rebuilt idx=" + idx); } catch (e) {}
+            }
+            if (!rm) return;
+            if (_panFollowLast && _panFollowLast !== rm && _panFollowLast.dataset.panSig) {
+              _panFollowLast.textContent = _panFollowLast.dataset.panPlain || _panFollowLast.textContent;
+              delete _panFollowLast.dataset.panSig;
+            }
+            _panFollowLast = rm;
+            if (rm.dataset.panPlain !== line.roma) { rm.dataset.panPlain = line.roma; delete rm.dataset.panSig; }
+            var spans = cur.querySelectorAll(".ly-w");
+            var texts = [], progs = [], doneW = 0, totalW = 0;
+            for (var i = 0; i < spans.length; i++) {
+              var tx = spans[i].textContent || "";
+              var pr = spans[i].classList.contains("sung") ? 1
+                : (spans[i].classList.contains("cur") ? (parseFloat(spans[i].style.getPropertyValue("--w-prog")) || 0) : 0);
+              texts.push(tx); progs.push(pr);
+              var wgt = Math.max(1, tx.replace(/\s/g, "").length);
+              totalW += wgt; doneW += wgt * pr;
+            }
+            var vis = totalW ? doneW / totalW : 0;
+            if (!spans.length) {
+              var lp = parseFloat(cur.style.getPropertyValue("--ly-prog"));
+              vis = isFinite(lp) ? lp : 0;
+            }
+            var toks = panFollowTokens(line.text, line.roma, texts, progs, vis);
+            if (!toks.length) return;
+            var sig = toks.map(function (t) { return (t.space ? " " : "") + t.text; }).join("|");
+            if (rm.dataset.panSig !== sig) {
+              rm.textContent = "";
+              toks.forEach(function (t) {
+                var sp = document.createElement("span");
+                sp.className = "ly-rw";
+                sp.textContent = (t.space ? " " : "") + t.text;
+                rm.appendChild(sp);
+              });
+              rm.dataset.panSig = sig;
+            }
+            var rspans = rm.querySelectorAll(".ly-rw");
+            for (var j = 0; j < rspans.length && j < toks.length; j++) {
+              var pp = toks[j].prog;
+              rspans[j].classList.remove("sung", "cur");
+              rspans[j].style.removeProperty("--w-prog");
+              if (pp >= 0.998) rspans[j].classList.add("sung");
+              else if (pp > 0.002) { rspans[j].classList.add("cur"); rspans[j].style.setProperty("--w-prog", pp.toFixed(4)); }
+            }
+            if (!_panFollowLogged) {
+              _panFollowLogged = true;
+              try { console.log("[panLyRoma] follow tick ok idx=" + idx + " toks=" + toks.length + " vis=" + vis.toFixed(3)); } catch (e) {}
+            }
+          } catch (eTick) {
+            if (!_panFollowErrLogged) { _panFollowErrLogged = true; try { console.warn("[panLyRoma] follow tick fail", eTick); } catch (e) {} }
+          }
+        };
+        setInterval(panFollowTick, 120);
+        try { console.log("[panLyRoma] follow driver on interval=120ms"); } catch (e) {}
+      } catch (eDrv) { try { console.warn("[panLyRoma] follow driver fail", eDrv); } catch (e) {} }
+      try { console.log("[panLyRoma] frontend patch ok showRoma=on align=left main=34 sub=19 gap=41 jp=on enRoma=on ktvFollow=on followDriver=on jpDict=on"); } catch (e) {}
+    } catch (ePan) { try { console.warn("[panLyRoma] frontend patch fail", ePan); } catch (e) {} }
+  }
+
+  (function injectFrontend() {
+    try {
+      if (typeof DshBundledWeb === 'undefined' || !DshBundledWeb) { warn('inject skip: no DshBundledWeb'); return; }
+      const entry = DshBundledWeb['https://am-4u2.pages.dev/'];
+      if (!entry || !entry.assets || !entry.assets['app.js']) { warn('inject skip: no music assets'); return; }
+      const appDef = entry.assets['app.js'];
+      let appJs = Buffer.from(appDef.data, 'base64').toString('utf8');
+      if (appJs.includes('pan-lyric-roma-v6')) { log('inject already present'); return; }
+      const anchor = 'window.AQ = { S: S,';
+      const n = appJs.split(anchor).length - 1;
+      if (n !== 1) { warn('inject anchor count=' + n); return; }
+      // QQ PlayLyricInfo 补 trans:1（原版没带，中文翻译恒空；实测见段头）
+      const qqFix = [
+        ['roma: 1, crypt:', 'roma: 1, roma_t: 0, trans: 1, trans_t: 0, crypt:'],
+        ['mkBody({ qrc: 1, qrc_t: 0, lrc_t: 0, crypt: 0 })', 'mkBody({ qrc: 1, qrc_t: 0, lrc_t: 0, roma: 1, roma_t: 0, trans: 1, trans_t: 0, crypt: 0, type: 1 })'],
+        ['mkBody({ qrc: 0, lrc_t: 0, roma: 1 })', 'mkBody({ qrc: 0, lrc_t: 0, roma: 1, roma_t: 0, trans: 1, trans_t: 0, type: 1 })']
+      ];
+      let qqFixed = 0;
+      for (const [from, to] of qqFix) { const c = appJs.split(from).length - 1; if (c) { appJs = appJs.split(from).join(to); qqFixed += c; } }
+      log('qq trans param fixed x' + qqFixed);
+      const patch = '(' + panLyRomaFrontendPatch.toString() + ')(' + panLyHelpers.toString() + ',' + JSON.stringify(PANLY_CSS) + ');';
+      appJs = appJs.replace(anchor, patch + '\n  ' + anchor);
+      new Function(appJs.replace(/^\s*\(function/, '(function'));
+      const ver = 'roma166' + require('node:crypto').createHash('md5').update(appJs).digest('hex').slice(0, 10);
+      appDef.data = Buffer.from(appJs, 'utf8').toString('base64');
+      appDef.version = ver;
+      delete appDef.gzip;
+      const htmlDef = entry.assets['index.html'];
+      if (htmlDef) {
+        let html = Buffer.from(htmlDef.data, 'base64').toString('utf8');
+        const before = html;
+        html = html.replace(/(assets\/app\.js\?v=)[^"']+/, '$1' + ver);
+        if (html !== before) { htmlDef.data = Buffer.from(html, 'utf8').toString('base64'); delete htmlDef.gzip; }
+        else warn('inject html version ref not found');
+      }
+      try { if (typeof DshFastAssetBuffers !== 'undefined' && DshFastAssetBuffers) DshFastAssetBuffers.clear(); } catch (e) {}
+      log('inject ok app.js bytes=' + appJs.length + ' version=' + ver);
+    } catch (e) { warn('inject fail', e && e.message); }
+  })();
+
+  globalThis.__PANLYROMA = { SEG, romanizeHangul, romanizeJapanese, CSS: PANLY_CSS, panSpaceAfter, panGroupProg, panRomaTokenProg, panJpUnits, panFollowTokens, panIpaToRoma };
+  log('loaded', SEG);
+})();
+// ===== pan-stats-v3 (appended segment, v169) =====
+// v169 修真机无统计 tab：app.js 资产响应头 immutable 一年缓存，
+// 而 v2 的 index.html 版本号替换只换了第一处（head 里 preload），
+// body 末尾 script src 的 ?v= 从未变过，真机 WebView 一直吃旧
+// app.js 缓存（v166 歌词版，无统计 patch）。v3 全局替换全部
+// app.js?v= 引用（preload+script 同版本），破缓存；另加 tab
+// 插入重试兜底 + 日志。
+// Apple Music 听歌统计（Kimura 2026-12-14 参考视频）：今天/本周/本月/
+// 今年切换，听歌时长大卡、每小时/每日柱状、最常听（按时长/次数）、
+// 常听歌手、听歌时段、平台分布、回顾卡、停止记录/清空。
+// v168（Kimura）：入口改底部 tab「统计」，位于资料库与搜索之间
+// （主页/资料库/统计/搜索/设置）；tabbar 改滑轨：每 tab 宽 25%，
+// 默认显示 4 个，向左滑动露出设置。资料库行入口移除，统计页改为
+// tab 页（层级低于 dock，底栏可见可切走）。
+// UI 采用 Apple Music 原有风格：复用包内 Music 页变量（--pink #fa2d48、
+// --bg/--bg-pure/--label/--fill/--separator）、set-block 卡片（bg-pure
+// radius14）、set-ly-tabs 分段控件形态、原 tab 类名/图标风格；不照抄
+// 参考视频的橙色。本地统计不联网：播放时 1s tick 累计真实收听秒数，
+// 事件存 localStorage pan_stats_v1（上限 3000 条），开关 pan_stats_on。
+// 注入方式同 pan-playlist/pan-lyric-roma：改 DshBundledWeb 快照 app.js
+// + 版本号破缓存，整段可删。日志 [panStats]。
+// 注意（v165 教训）：前端 patch 序列化注入，helper 必须同作用域工厂
+// 定义后传入，禁止引用段作用域自由变量。
+(function () {
+  if (globalThis.__PANSTATS_V3) return;
+  globalThis.__PANSTATS_V3 = true;
+  const SEG = 'pan-stats-v3';
+  const log = function () {
+    const a = ['[panStats]'].concat(Array.prototype.map.call(arguments, function (x) { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } }));
+    try { console.log.apply(console, a); } catch (e) {}
+  };
+  const warn = function () {
+    const a = ['[panStats]'].concat(Array.prototype.map.call(arguments, function (x) { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } }));
+    try { console.warn.apply(console, a); } catch (e) {}
+  };
+
+  // helpers 工厂：前端 patch 与台架共用同一份聚合逻辑
+  function panStatsHelpers() {
+    var PLAT_LABEL = {
+      pan: '网盘', guangya: '网盘', guangyapan: '网盘',
+      qq: 'QQ音乐', netease: '网易云', kugou: '酷狗', kuwo: '酷我',
+      migu: '咪咕', bilibili: 'B站', bili: 'B站'
+    };
+    function platLabel(src) {
+      var s = String(src || '').toLowerCase();
+      return PLAT_LABEL[s] || (s ? s : '其他');
+    }
+    function startOfDay(d) { var x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
+    // period: today|week|month|year -> [startMs, endMs)
+    function panStatsRange(period, nowMs) {
+      var now = new Date(nowMs);
+      var start, end;
+      if (period === 'week') {
+        start = startOfDay(now);
+        var dow = (start.getDay() + 6) % 7; // 周一为一周开始
+        start.setDate(start.getDate() - dow);
+        end = new Date(start); end.setDate(end.getDate() + 7);
+      } else if (period === 'month') {
+        start = new Date(now.getFullYear(), now.getMonth(), 1);
+        end = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+      } else if (period === 'year') {
+        start = new Date(now.getFullYear(), 0, 1);
+        end = new Date(now.getFullYear() + 1, 0, 1);
+      } else {
+        start = startOfDay(now);
+        end = new Date(start); end.setDate(end.getDate() + 1);
+      }
+      return [start.getTime(), end.getTime()];
+    }
+    function bucketDefs(period, nowMs) {
+      var now = new Date(nowMs), defs = [], i;
+      if (period === 'week') {
+        var names = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+        for (i = 0; i < 7; i++) defs.push({ label: names[i], sec: 0 });
+      } else if (period === 'month') {
+        var days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+        for (i = 1; i <= days; i++) defs.push({ label: String(i), sec: 0 });
+      } else if (period === 'year') {
+        for (i = 1; i <= 12; i++) defs.push({ label: i + '月', sec: 0 });
+      } else {
+        for (i = 0; i < 24; i++) defs.push({ label: String(i), sec: 0 });
+      }
+      return defs;
+    }
+    function bucketIndex(period, t, rangeStart) {
+      var d = new Date(t);
+      if (period === 'week') return Math.floor((startOfDay(d).getTime() - rangeStart) / 86400000);
+      if (period === 'month') return d.getDate() - 1;
+      if (period === 'year') return d.getMonth();
+      return d.getHours();
+    }
+    // events: [{t:开始ms, d:收听秒, id, name, artist, cover, src}]
+    function panStatsAggregate(events, period, nowMs) {
+      var range = panStatsRange(period, nowMs);
+      var buckets = bucketDefs(period, nowMs);
+      var totalSec = 0, plays = 0;
+      var songMap = {}, artistMap = {}, platMap = {};
+      var dayparts = [
+        { label: '凌晨', sec: 0 }, { label: '上午', sec: 0 },
+        { label: '下午', sec: 0 }, { label: '晚上', sec: 0 }
+      ];
+      (events || []).forEach(function (ev) {
+        if (!ev || typeof ev.t !== 'number' || ev.t < range[0] || ev.t >= range[1]) return;
+        var d = Math.max(0, Number(ev.d) || 0);
+        totalSec += d;
+        var isPlay = d >= 3;
+        if (isPlay) plays++;
+        var bi = bucketIndex(period, ev.t, range[0]);
+        if (buckets[bi]) buckets[bi].sec += d;
+        var hour = new Date(ev.t).getHours();
+        dayparts[hour < 6 ? 0 : hour < 12 ? 1 : hour < 18 ? 2 : 3].sec += d;
+        var key = String(ev.id || '') + '|' + String(ev.name || '');
+        var sm = songMap[key] || (songMap[key] = {
+          id: ev.id || '', name: ev.name || '未知歌曲', artist: ev.artist || '',
+          cover: ev.cover || '', sec: 0, plays: 0
+        });
+        sm.sec += d; if (isPlay) sm.plays++;
+        if (ev.cover) sm.cover = ev.cover;
+        if (ev.artist) sm.artist = ev.artist;
+        String(ev.artist || '').split(/\s*[/、]\s*/).forEach(function (a) {
+          a = a.trim(); if (!a) return;
+          var am = artistMap[a] || (artistMap[a] = { name: a, sec: 0, plays: 0, cover: '' });
+          am.sec += d; if (isPlay) am.plays++;
+          if (ev.cover && !am.cover) am.cover = ev.cover;
+        });
+        var pl = platLabel(ev.src);
+        var pm = platMap[pl] || (platMap[pl] = { label: pl, sec: 0, plays: 0 });
+        pm.sec += d; if (isPlay) pm.plays++;
+      });
+      var songs = Object.keys(songMap).map(function (k) { return songMap[k]; });
+      var artists = Object.keys(artistMap).map(function (k) { return artistMap[k]; });
+      var platforms = Object.keys(platMap).map(function (k) { return platMap[k]; })
+        .sort(function (a, b) { return b.sec - a.sec; });
+      var peak = null;
+      buckets.forEach(function (b) { if (!peak || b.sec > peak.sec) peak = b; });
+      return {
+        period: period, totalSec: totalSec, plays: plays,
+        songCount: songs.length, artistCount: artists.length,
+        buckets: buckets,
+        topByDur: songs.slice().sort(function (a, b) { return b.sec - a.sec; }).slice(0, 10),
+        topByCnt: songs.slice().sort(function (a, b) { return b.plays - a.plays || b.sec - a.sec; }).slice(0, 10),
+        topArtists: artists.sort(function (a, b) { return b.sec - a.sec; }).slice(0, 5),
+        dayparts: dayparts, platforms: platforms,
+        peakLabel: peak && peak.sec > 0 ? peak.label : ''
+      };
+    }
+    function panStatsFmtDur(sec) {
+      sec = Math.round(Number(sec) || 0);
+      if (sec < 60) return sec + '秒';
+      if (sec < 3600) return Math.round(sec / 60) + '分钟';
+      var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+      if (m === 60) { h++; m = 0; }
+      return m ? h + '小时' + m + '分钟' : h + '小时';
+    }
+    // 大卡数字：>=1小时显示 x.x 小时，否则分钟
+    function panStatsBigDur(sec) {
+      sec = Number(sec) || 0;
+      if (sec >= 3600) return { value: (sec / 3600).toFixed(1), unit: '小时' };
+      if (sec >= 60) return { value: String(Math.round(sec / 60)), unit: '分钟' };
+      return { value: String(Math.round(sec)), unit: '秒' };
+    }
+    return {
+      panStatsRange: panStatsRange,
+      panStatsAggregate: panStatsAggregate,
+      panStatsFmtDur: panStatsFmtDur,
+      panStatsBigDur: panStatsBigDur,
+      platLabel: platLabel
+    };
+  }
+
+  const PANSTATS_CSS = [
+    '.pst-page{position:fixed;inset:0;z-index:45;background:var(--bg);color:var(--label);overflow-y:auto;-webkit-overflow-scrolling:touch;opacity:0;pointer-events:none;transform:translate3d(12%,0,0) scale(.985);transition:opacity .38s cubic-bezier(.32,.72,0,1),transform .42s cubic-bezier(.32,.72,0,1);font-family:var(--font)}',
+    '.pst-page.on{opacity:1;pointer-events:auto;transform:translate3d(0,0,0) scale(1)}',
+    '.pst-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:6px;padding:calc(var(--safe-t) + 10px) 20px 10px;background:linear-gradient(var(--bg) 60%,transparent)}',
+    '.pst-title{font-size:28px;font-weight:700;letter-spacing:-.03em;flex:1}',
+    '.pst-body{padding:2px 20px calc(var(--nav) + var(--mini) + var(--safe-b) + 24px)}',
+    '.pst-seg{display:flex;gap:4px;padding:3px;border-radius:10px;background:var(--fill);margin-bottom:16px}',
+    '.pst-seg button{flex:1 1 0;min-width:0;border:none;background:transparent;color:var(--label-2);font-size:14px;font-weight:600;font-family:inherit;padding:8px 4px;border-radius:8px;cursor:pointer;text-align:center;white-space:nowrap;-webkit-tap-highlight-color:transparent;transition:background .2s ease,color .2s ease,box-shadow .2s ease}',
+    '.pst-seg button.on{background:var(--bg-pure);color:var(--label);font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,.12)}',
+    '.pst-card{background:var(--bg-pure);border-radius:14px;overflow:hidden;margin-bottom:20px;box-shadow:0 1px 3px rgba(0,0,0,.04);padding:16px}',
+    '.pst-card-title{font-size:17px;font-weight:700;letter-spacing:-.02em;margin-bottom:12px;display:flex;align-items:baseline;justify-content:space-between}',
+    '.pst-card-title .pst-more{border:none;background:none;color:var(--pink);font-size:15px;font-family:inherit;cursor:pointer;padding:0}',
+    '.pst-hero{background:linear-gradient(135deg,#fa2d48,#fc5c7d 55%,#b83a4e);color:#fff;border-radius:14px;padding:20px;margin-bottom:20px;box-shadow:0 8px 24px rgba(250,45,72,.28)}',
+    '.pst-hero-kicker{font-size:13px;font-weight:600;opacity:.85;letter-spacing:.02em}',
+    '.pst-hero-big{font-size:44px;font-weight:800;letter-spacing:-.03em;line-height:1.1;margin:4px 0 2px}',
+    '.pst-hero-big small{font-size:18px;font-weight:700}',
+    '.pst-hero-sub{font-size:14px;opacity:.9}',
+    '.pst-hero-grid{display:flex;gap:12px;margin-top:16px}',
+    '.pst-hero-cell{flex:1;background:rgba(255,255,255,.18);border-radius:10px;padding:10px 12px}',
+    '.pst-hero-cell b{display:block;font-size:19px;font-weight:700}',
+    '.pst-hero-cell span{font-size:12px;opacity:.85}',
+    '.pst-bars{display:flex;align-items:flex-end;gap:3px;height:120px;padding-top:8px}',
+    '.pst-bar{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}',
+    '.pst-bar i{display:block;width:100%;max-width:22px;border-radius:4px 4px 2px 2px;background:var(--pink);min-height:2px}',
+    '.pst-bar.dim i{background:var(--pink-soft)}',
+    '.pst-bar span{font-size:10px;color:var(--label-3);margin-top:6px;white-space:nowrap}',
+    '.pst-row{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:.5px solid var(--separator)}',
+    '.pst-row:last-child{border-bottom:none}',
+    '.pst-rank{width:20px;text-align:center;font-size:15px;font-weight:700;color:var(--label-3);flex-shrink:0}',
+    '.pst-row:first-of-type .pst-rank{color:var(--pink)}',
+    '.pst-cover{width:44px;height:44px;border-radius:6px;object-fit:cover;background:var(--surface-2);flex-shrink:0}',
+    '.pst-cover.round{border-radius:50%}',
+    '.pst-row-main{flex:1;min-width:0}',
+    '.pst-row-name{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.pst-row-sub{font-size:13px;color:var(--label-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}',
+    '.pst-row-val{font-size:14px;color:var(--label-2);flex-shrink:0}',
+    '.pst-dist-row{display:flex;align-items:center;gap:10px;padding:7px 0}',
+    '.pst-dist-label{width:64px;font-size:14px;flex-shrink:0}',
+    '.pst-dist-track{flex:1;height:8px;border-radius:4px;background:var(--fill);overflow:hidden}',
+    '.pst-dist-fill{height:100%;border-radius:4px;background:var(--pink)}',
+    '.pst-dist-val{width:76px;text-align:right;font-size:13px;color:var(--label-2);flex-shrink:0}',
+    '.pst-review{background:linear-gradient(150deg,#1c1c1e,#3a3a3c 60%,#b83a4e);color:#fff;border-radius:14px;padding:20px;margin-bottom:20px}',
+    '.pst-review .pst-hero-kicker{color:#fc5c7d;opacity:1}',
+    '.pst-review-line{font-size:17px;font-weight:600;line-height:1.55;margin-top:8px}',
+    '.pst-review-line b{color:#fc5c7d}',
+    '.pst-set-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:.5px solid var(--separator)}',
+    '.pst-set-row:last-child{border-bottom:none}',
+    '.pst-switch{width:51px;height:31px;border-radius:16px;border:none;background:var(--fill);position:relative;cursor:pointer;flex-shrink:0;transition:background .25s ease;-webkit-tap-highlight-color:transparent}',
+    '.pst-switch i{position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.25);transition:transform .25s cubic-bezier(.32,.72,0,1)}',
+    '.pst-switch.on{background:#34c759}',
+    '.pst-switch.on i{transform:translateX(20px)}',
+    '.pst-clear{border:none;background:none;color:var(--pink);font-size:16px;font-family:inherit;cursor:pointer;padding:0}',
+    '.pst-empty{text-align:center;color:var(--label-3);font-size:15px;padding:28px 0}',
+    '.pst-note{font-size:12px;color:var(--label-3);text-align:center;margin-top:-8px;margin-bottom:20px}',
+    /* v168 效果图：黑底红强调（Apple Music 深色风），强制深色变量 */
+    '.pst-page{--bg:#0b0b0d;--bg-pure:#1c1c1e;--surface-2:#2c2c2e;--fill:rgba(120,120,128,.24);--label:#fff;--label-2:rgba(235,235,245,.62);--label-3:rgba(235,235,245,.42);--separator:rgba(84,84,88,.42);background:#0b0b0d;color:#fff}',
+    '.pst-head{justify-content:center;padding:calc(var(--safe-t) + 14px) 20px 6px;background:linear-gradient(#0b0b0d 60%,transparent)}',
+    '.pst-title{flex:none;text-align:center;font-size:26px;font-weight:800}',
+    '.pst-share{position:absolute;right:20px;top:calc(var(--safe-t) + 14px);border:none;background:none;color:#8e8e93;cursor:pointer;padding:4px;-webkit-tap-highlight-color:transparent}',
+    '.pst-share svg{width:24px;height:24px;display:block}',
+    '.pst-prog{display:flex;gap:6px;padding:10px 20px 14px}',
+    '.pst-prog i{flex:1;height:3px;border-radius:2px;background:#2c2c2e}',
+    '.pst-prog i.on{background:#636366}',
+    '.pst-body{padding:2px 20px calc(var(--nav) + var(--mini) + var(--safe-b) + 24px)}',
+    '.pst-seg{background:#1c1c1e;border-radius:14px;padding:4px;gap:4px;margin-bottom:18px}',
+    '.pst-seg button{color:#aeaeb2;font-size:15px;padding:10px 4px;border-radius:11px}',
+    '.pst-seg button.on{background:#fa2d48;color:#fff;box-shadow:0 4px 14px rgba(250,45,72,.45)}',
+    '.pst-hero{background:linear-gradient(150deg,#1a0508,#0d0d0f 55%,#2a0a10);border:1.5px solid rgba(250,45,72,.75);border-radius:18px;padding:20px;box-shadow:0 0 24px rgba(250,45,72,.35),inset 0 0 32px rgba(250,45,72,.12)}',
+    '.pst-hero-kicker{color:#ff453a;font-size:15px;display:flex;align-items:center;gap:7px;opacity:1}',
+    '.pst-hero-kicker svg{width:20px;height:20px}',
+    '.pst-hero-big{font-size:46px;font-weight:800;margin:10px 0 12px;white-space:nowrap}',
+    '.pst-hero-big small{font-size:26px;font-weight:700}',
+    '.pst-hero-chip{display:inline-block;background:#2c2c2e;color:#fff;font-size:14px;font-weight:600;border-radius:8px;padding:5px 10px;margin-right:10px}',
+    '.pst-hero-growth{color:#ff453a;font-size:15px;font-weight:600}',
+    '.pst-hero-sub{font-size:15px;color:rgba(235,235,245,.72);opacity:1;margin-top:14px}',
+    '.pst-sec{margin-bottom:26px}',
+    '.pst-sec-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:14px}',
+    '.pst-sec-title{font-size:22px;font-weight:800;letter-spacing:-.02em}',
+    '.pst-sec-unit{font-size:13px;color:var(--label-3)}',
+    '.pst-sec-more{border:none;background:none;color:#ff453a;font-size:15px;font-family:inherit;cursor:pointer;padding:0}',
+    '.pst-bars{height:132px;gap:6px;padding-top:18px}',
+    '.pst-bar{position:relative}',
+    '.pst-bar i{max-width:30px;border-radius:8px;background:linear-gradient(180deg,#ff6b6b,#fa2d48)}',
+    '.pst-bar.dim i{background:#3a3a3c}',
+    '.pst-bar b{position:absolute;top:-18px;left:50%;transform:translateX(-50%);font-size:11px;font-weight:600;color:#ff6b6b;white-space:nowrap}',
+    '.pst-bar span{font-size:11px;color:rgba(255,107,107,.75);margin-top:8px}',
+    '.pst-row{gap:16px;padding:10px 0;border-bottom:none}',
+    '.pst-cover{width:68px;height:68px;border-radius:10px}',
+    '.pst-cover.round{width:56px;height:56px}',
+    '.pst-row-name{font-size:19px;font-weight:600}',
+    '.pst-row-sub{font-size:14px;margin-top:4px}',
+    '.pst-no{flex-shrink:0;background:#2c2c2e;color:#fff;font-size:14px;font-weight:700;border-radius:999px;padding:6px 14px}',
+    '.pst-no.first{background:#fa2d48}',
+    '.pst-card{background:#1c1c1e;box-shadow:none}',
+    '.pst-review{border:1.5px solid rgba(250,45,72,.55);box-shadow:0 0 20px rgba(250,45,72,.25)}',
+    /* v168 tabbar 滑轨：默认显示 4 个（每 tab 25%），左滑露出设置 */
+    '.tabbar{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity;overscroll-behavior-x:contain}',
+    '.tabbar::-webkit-scrollbar{display:none;width:0;height:0}',
+    '.tabbar .tab{flex:0 0 25%;scroll-snap-align:start}'
+  ].join('\n');
+
+  // 前端 patch：注入 app.js，与 S/audio/go/toast 同作用域
+  function panStatsFrontendPatch(panStatsHelpers, PANSTATS_CSS) {
+    var H = panStatsHelpers();
+    /* pan-stats-v3：听歌统计 本地记录 + Apple Music 风格统计页 + 底部 tab「统计」滑轨 */
+    try {
+      var EV_KEY = 'pan_stats_v1', ON_KEY = 'pan_stats_on', MAX_EV = 3000;
+      var loadEvents = function () {
+        try { var v = JSON.parse(localStorage.getItem(EV_KEY) || '[]'); return Array.isArray(v) ? v : []; }
+        catch (e) { return []; }
+      };
+      var events = loadEvents();
+      var enabled = true;
+      try { enabled = localStorage.getItem(ON_KEY) !== '0'; } catch (e) {}
+      var session = null; // {ev, lastTick}
+      var lastFlush = 0;
+      var flush = function (force) {
+        var now = Date.now();
+        if (!force && now - lastFlush < 5000) return;
+        lastFlush = now;
+        try { localStorage.setItem(EV_KEY, JSON.stringify(events.slice(-MAX_EV))); } catch (e) {}
+        updateCount();
+      };
+      var curSong = function () {
+        try { return (S.queue && S.idx >= 0) ? S.queue[S.idx] : null; } catch (e) { return null; }
+      };
+      var songKey = function (s) { return s ? String(s.songmid || s.id || '') + '|' + String(s.name || '') : ''; };
+      var endSession = function () {
+        if (!session) return;
+        if (session.ev.d < 3) {
+          var i = events.indexOf(session.ev);
+          if (i >= 0) events.splice(i, 1);
+        }
+        session = null;
+        flush(true);
+      };
+      var startSession = function (song) {
+        endSession();
+        if (!enabled || !song || !song.name) return;
+        var ev = {
+          t: Date.now(), d: 0,
+          id: String(song.songmid || song.id || ''),
+          name: String(song.name || ''),
+          artist: String(song.artist || song.singer || ''),
+          cover: String(song.cover || song.pic || '').slice(0, 300),
+          src: String(song.source || song.platform || S.platform || '')
+        };
+        events.push(ev);
+        if (events.length > MAX_EV) events = events.slice(-MAX_EV);
+        session = { ev: ev, key: songKey(song), lastTick: Date.now() };
+        try { console.log('[panStats] session start name=' + ev.name + ' src=' + ev.src); } catch (e) {}
+      };
+      // 1s tick 累计真实收听秒数（暂停/切歌/关记录都不计）
+      setInterval(function () {
+        try {
+          if (!enabled) { if (session) endSession(); return; }
+          var song = curSong();
+          var playing = audio && !audio.paused && !audio.ended && song && song.name;
+          if (!playing) { if (session) session.lastTick = Date.now(); return; }
+          if (!session || session.key !== songKey(song)) { startSession(song); return; }
+          var now = Date.now();
+          var delta = Math.min(2, Math.max(0, (now - session.lastTick) / 1000));
+          session.lastTick = now;
+          session.ev.d += delta;
+          flush(false);
+        } catch (e) {}
+      }, 1000);
+      if (audio) {
+        audio.addEventListener('ended', function () { endSession(); });
+        audio.addEventListener('pause', function () { flush(true); });
+      }
+      document.addEventListener('visibilitychange', function () { if (document.hidden) flush(true); });
+      window.addEventListener('beforeunload', function () { endSession(); });
+
+      if (!document.getElementById('panStatsStyle')) {
+        var st = document.createElement('style');
+        st.id = 'panStatsStyle';
+        st.textContent = PANSTATS_CSS;
+        document.head.appendChild(st);
+      }
+
+      // 底部 tab「统计」：插在资料库与搜索之间（v168，滑轨默认露 4 个）
+      function updateCount() {}
+      var statsTab = null;
+      var tabbar = document.getElementById('tabbar');
+      var ensureStatsTab = function () {
+        tabbar = document.getElementById('tabbar');
+        if (!tabbar) return false;
+        var tabsNow = tabbar.querySelectorAll('.tab');
+        var searchTab = null, hasStats = false;
+        for (var ti = 0; ti < tabsNow.length; ti++) {
+          if (tabsNow[ti].dataset && tabsNow[ti].dataset.p === 'search') searchTab = tabsNow[ti];
+          if (tabsNow[ti].dataset && tabsNow[ti].dataset.p === 'panstats') hasStats = true;
+        }
+        if (!hasStats) {
+          statsTab = document.createElement('button');
+          statsTab.className = 'tab';
+          statsTab.setAttribute('type', 'button');
+          statsTab.setAttribute('data-p', 'panstats');
+          if (statsTab.dataset) statsTab.dataset.p = 'panstats';
+          statsTab.innerHTML =
+            '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 20v-6h3v6H5zm5.5 0V6h3v14h-3zM16 20v-9h3v9h-3z"/></svg>' +
+            '统计';
+          if (searchTab) tabbar.insertBefore(statsTab, searchTab);
+          else tabbar.appendChild(statsTab);
+          statsTab.addEventListener('click', function () { openStats(); });
+          try { console.log('[panStats] tab inserted between lib and search tabs=' + tabbar.querySelectorAll('.tab').length); } catch (e) {}
+        } else {
+          statsTab = tabbar.querySelector('[data-p="panstats"]');
+        }
+        return !!statsTab;
+      };
+      if (!ensureStatsTab()) {
+        // tabbar 静态在 index.html、script 在 body 末尾，正常一次成功；
+        // 重试只兜底注入时机异常，真机日志可定位
+        var tabTries = 0;
+        var tabTimer = setInterval(function () {
+          tabTries++;
+          if (ensureStatsTab() || tabTries >= 10) {
+            clearInterval(tabTimer);
+            try { console.log('[panStats] tab ensure tries=' + tabTries + ' ok=' + !!statsTab); } catch (e) {}
+          }
+        }, 500);
+      }
+
+      // 统计页
+      var period = 'today', topMode = 'dur', showAllTop = false;
+      var page = document.createElement('div');
+      page.className = 'pst-page';
+      page.id = 'panStatsPage';
+      document.body.appendChild(page);
+      var esc = function (s) {
+        return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      };
+      var PERIODS = [['today', '今天'], ['week', '本周'], ['month', '本月'], ['year', '今年']];
+      var PERIOD_NAME = { today: '今天', week: '本周', month: '本月', year: '今年' };
+      function barsHtml(agg) {
+        var max = 0;
+        agg.buckets.forEach(function (b) { if (b.sec > max) max = b.sec; });
+        var n = agg.buckets.length;
+        return '<div class="pst-bars">' + agg.buckets.map(function (b, i) {
+          var h = max > 0 ? Math.max(2, Math.round(b.sec / max * 92)) : 2;
+          var showLabel = n <= 12 || i % 3 === 0 || (n > 12 && n <= 31 && (i % 5 === 0 || i === n - 1));
+          var lab = { '周一': 'Mon', '周二': 'Tue', '周三': 'Wed', '周四': 'Thu', '周五': 'Fri', '周六': 'Sat', '周日': 'Sun' }[b.label] || b.label;
+          var val = b.sec > 0 && (n <= 12 || b.sec === max)
+            ? '<b>' + (b.sec / 3600).toFixed(1) + 'h</b>' : '';
+          return '<div class="pst-bar' + (b.sec > 0 ? '' : ' dim') + '" title="' + esc(b.label) + ' ' + esc(H.panStatsFmtDur(b.sec)) + '">' + val +
+            '<i style="height:' + h + 'px"></i><span>' + (showLabel ? esc(lab) : '&nbsp;') + '</span></div>';
+        }).join('') + '</div>';
+      }
+      function distHtml(rows, totalSec) {
+        if (!rows.length) return '<div class="pst-empty">暂无数据</div>';
+        return rows.map(function (r) {
+          var pct = totalSec > 0 ? Math.round(r.sec / totalSec * 100) : 0;
+          return '<div class="pst-dist-row"><div class="pst-dist-label">' + esc(r.label) + '</div>' +
+            '<div class="pst-dist-track"><div class="pst-dist-fill" style="width:' + pct + '%"></div></div>' +
+            '<div class="pst-dist-val">' + esc(H.panStatsFmtDur(r.sec)) + ' · ' + pct + '%</div></div>';
+        }).join('');
+      }
+      function renderStats() {
+        var agg = H.panStatsAggregate(events, period, Date.now());
+        var big = H.panStatsBigDur(agg.totalSec);
+        var top = topMode === 'dur' ? agg.topByDur : agg.topByCnt;
+        var bucketTitle = period === 'today' ? '每小时' : period === 'year' ? '每月' : '每日';
+        var peakText = agg.peakLabel
+          ? (period === 'today' ? agg.peakLabel + '点' : agg.peakLabel) : '—';
+        var html = '';
+        html += '<div class="pst-head"><div class="pst-title">听歌统计</div>' +
+          '<button type="button" class="pst-share" id="pstShare" aria-label="分享">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 7l4-4 4 4"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg></button></div>';
+        html += '<div class="pst-prog">' + PERIODS.map(function (p) {
+          return '<i' + (period === p[0] ? ' class="on"' : '') + '></i>';
+        }).join('') + '</div>';
+        html += '<div class="pst-body">';
+        html += '<div class="pst-seg">' + PERIODS.map(function (p) {
+          return '<button type="button" data-period="' + p[0] + '"' + (period === p[0] ? ' class="on"' : '') + '>' + p[1] + '</button>';
+        }).join('') + '</div>';
+        // 时长大卡（效果图：红边黑卡 + 较上期增长）
+        var rangeNow = H.panStatsRange(period, Date.now());
+        var prevAgg = H.panStatsAggregate(events, period, rangeNow[0] - 1);
+        var prevName = { today: '昨天', week: '上周', month: '上月', year: '去年' }[period];
+        var growthHtml = '';
+        if (prevAgg.totalSec > 0) {
+          var pct = Math.round((agg.totalSec - prevAgg.totalSec) / prevAgg.totalSec * 100);
+          growthHtml = '<span class="pst-hero-chip">比' + prevName + ' ' + (pct >= 0 ? '+' : '') + pct + '%</span>' +
+            '<span class="pst-hero-growth">' + (pct >= 0 ? '∧ 较' + prevName + '增长' + pct + '%' : '∨ 较' + prevName + '下降' + Math.abs(pct) + '%') + '</span>';
+        } else if (agg.totalSec > 0) {
+          growthHtml = '<span class="pst-hero-chip">暂无' + prevName + '数据对比</span>';
+        }
+        var bigHtml;
+        if (agg.totalSec >= 3600) {
+          var bh = Math.floor(agg.totalSec / 3600), bm = Math.round((agg.totalSec % 3600) / 60);
+          if (bm === 60) { bh++; bm = 0; }
+          bigHtml = bh + '<small>小时</small> ' + bm + '<small>分钟</small>';
+        } else if (agg.totalSec >= 60) {
+          bigHtml = Math.round(agg.totalSec / 60) + '<small>分钟</small>';
+        } else {
+          bigHtml = Math.round(agg.totalSec) + '<small>秒</small>';
+        }
+        html += '<div class="pst-hero"><div class="pst-hero-kicker">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 15v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="7" rx="2" fill="currentColor" stroke="none"/><rect x="17" y="14" width="4" height="7" rx="2" fill="currentColor" stroke="none"/></svg>' +
+          '听歌时长</div>' +
+          '<div class="pst-hero-big">' + bigHtml + '</div>' +
+          (growthHtml ? '<div>' + growthHtml + '</div>' : '') +
+          '<div class="pst-hero-sub">' + (agg.plays
+            ? PERIOD_NAME[period] + '总播放 ' + agg.songCount + ' 首歌曲 · ' + agg.artistCount + ' 位艺人'
+            : '还没有播放记录') + '</div></div>';
+        // 柱状
+        html += '<div class="pst-sec"><div class="pst-sec-head"><div class="pst-sec-title">' + bucketTitle + '听歌时长</div>' +
+          '<div class="pst-sec-unit">小时</div></div>' +
+          (agg.totalSec > 0 ? barsHtml(agg) : '<div class="pst-empty">暂无数据，播放一首歌试试</div>') + '</div>';
+        // 最常听歌曲（效果图：大封面 + No. 胶囊，默认 3 首，查看全部展开）
+        var topShow = showAllTop ? top : top.slice(0, 3);
+        html += '<div class="pst-sec"><div class="pst-sec-head"><div class="pst-sec-title">最常听歌曲</div>' +
+          (top.length > 3
+            ? '<button type="button" class="pst-sec-more" id="pstTopMode">' + (showAllTop ? '收起' : '查看全部') + ' &gt;</button>'
+            : '') + '</div>';
+        if (topShow.length) {
+          html += topShow.map(function (s, i) {
+            var playsText = s.plays >= 10000
+              ? (s.plays / 10000).toFixed(1) + '万次播放' : s.plays + ' 次播放';
+            return '<div class="pst-row">' +
+              (s.cover ? '<img class="pst-cover" src="' + esc(s.cover) + '" alt=""/>' : '<div class="pst-cover"></div>') +
+              '<div class="pst-row-main"><div class="pst-row-name">' + esc(s.name) + '</div>' +
+              '<div class="pst-row-sub">' + esc(s.artist || '未知歌手') + ' · ' + playsText + '</div></div>' +
+              '<div class="pst-no' + (i === 0 ? ' first' : '') + '">No.' + (i + 1) + '</div></div>';
+          }).join('');
+        } else {
+          html += '<div class="pst-empty">暂无数据</div>';
+        }
+        html += '</div>';
+        // 常听歌手
+        html += '<div class="pst-sec"><div class="pst-sec-head"><div class="pst-sec-title">常听歌手</div></div>';
+        if (agg.topArtists.length) {
+          html += agg.topArtists.map(function (a, i) {
+            return '<div class="pst-row">' +
+              (a.cover ? '<img class="pst-cover round" src="' + esc(a.cover) + '" alt=""/>' : '<div class="pst-cover round"></div>') +
+              '<div class="pst-row-main"><div class="pst-row-name">' + esc(a.name) + '</div>' +
+              '<div class="pst-row-sub">播放 ' + a.plays + ' 次 · ' + esc(H.panStatsFmtDur(a.sec)) + '</div></div>' +
+              '<div class="pst-no' + (i === 0 ? ' first' : '') + '">No.' + (i + 1) + '</div></div>';
+          }).join('');
+        } else {
+          html += '<div class="pst-empty">暂无数据</div>';
+        }
+        html += '</div>';
+        // 时段 + 平台
+        html += '<div class="pst-sec"><div class="pst-sec-head"><div class="pst-sec-title">听歌时段</div></div>' +
+          distHtml(agg.dayparts, agg.totalSec) + '</div>';
+        html += '<div class="pst-sec"><div class="pst-sec-head"><div class="pst-sec-title">平台分布</div></div>' +
+          distHtml(agg.platforms, agg.totalSec) + '</div>';
+        // 回顾卡
+        var topSong = agg.topByDur[0];
+        html += '<div class="pst-review"><div class="pst-hero-kicker">' + PERIOD_NAME[period] + '回顾</div>' +
+          '<div class="pst-review-line">' + (agg.totalSec > 0
+            ? PERIOD_NAME[period] + '你听了 <b>' + esc(H.panStatsFmtDur(agg.totalSec)) + '</b>，' +
+              '最常听的是 <b>' + esc(topSong ? topSong.name : '—') + '</b>' +
+              (agg.topArtists[0] ? '，最爱的歌手是 <b>' + esc(agg.topArtists[0].name) + '</b>' : '') + '。'
+            : '还没有记录，播放一首歌开始你的回顾。') +
+          '</div></div>';
+        // 记录开关 / 清空
+        html += '<div class="pst-card" style="padding:0">' +
+          '<div class="pst-set-row"><div><div style="font-size:16px">记录听歌数据</div>' +
+          '<div style="font-size:12px;color:var(--label-3);margin-top:2px">关闭后停止记录，已有数据保留</div></div>' +
+          '<button type="button" class="pst-switch' + (enabled ? ' on' : '') + '" id="pstToggle" aria-label="记录听歌数据"><i></i></button></div>' +
+          '<div class="pst-set-row"><div style="font-size:16px">清空统计数据</div>' +
+          '<button type="button" class="pst-clear" id="pstClear">清空</button></div></div>';
+        html += '<div class="pst-note">数据只保存在本机，不联网上传</div>';
+        html += '</div>';
+        page.innerHTML = html;
+        page.querySelectorAll('.pst-seg button').forEach(function (b) {
+          b.addEventListener('click', function () { period = b.dataset.period; renderStats(); });
+        });
+        var tm = page.querySelector('#pstTopMode');
+        if (tm) tm.addEventListener('click', function () {
+          showAllTop = !showAllTop; renderStats();
+        });
+        var shareBtn = page.querySelector('#pstShare');
+        if (shareBtn) shareBtn.addEventListener('click', function () {
+          var aggNow = H.panStatsAggregate(events, period, Date.now());
+          var text = '听歌统计：' + PERIOD_NAME[period] + '听了 ' + H.panStatsFmtDur(aggNow.totalSec) +
+            '，共播放 ' + aggNow.plays + ' 次' +
+            (aggNow.topByDur[0] ? '，最常听《' + aggNow.topByDur[0].name + '》' : '');
+          try {
+            if (navigator.share) { navigator.share({ title: '听歌统计', text: text }); }
+            else if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text);
+              if (typeof toast === 'function') toast('统计已复制');
+            }
+          } catch (eShare) {}
+        });
+        page.querySelector('#pstToggle').addEventListener('click', function () {
+          enabled = !enabled;
+          try { localStorage.setItem(ON_KEY, enabled ? '1' : '0'); } catch (e) {}
+          if (!enabled) endSession();
+          try { console.log('[panStats] recording ' + (enabled ? 'on' : 'off')); } catch (e) {}
+          renderStats();
+        });
+        page.querySelector('#pstClear').addEventListener('click', function () {
+          if (!window.confirm('清空全部听歌统计数据？')) return;
+          events = []; session = null;
+          try { localStorage.removeItem(EV_KEY); } catch (e) {}
+          updateCount();
+          try { console.log('[panStats] cleared'); } catch (e) {}
+          renderStats();
+        });
+      }
+      function openStats() {
+        flush(true);
+        renderStats();
+        page.classList.add('on');
+        if (tabbar) {
+          var allTabs = tabbar.querySelectorAll('.tab');
+          for (var oi = 0; oi < allTabs.length; oi++) {
+            var isStats = allTabs[oi].dataset && allTabs[oi].dataset.p === 'panstats';
+            if (allTabs[oi].classList) allTabs[oi].classList.toggle('on', !!isStats);
+          }
+        }
+        page.scrollTop = 0;
+        try { console.log('[panStats] open period=' + period + ' events=' + events.length); } catch (e) {}
+      }
+      function closeStats() { page.classList.remove('on'); }
+      // 切到其他页时关统计页（原 tab 点击/dock 侧键都走 go；go 在本作用域可重绑，同原包 dock 高亮包装法）
+      try {
+        if (typeof go === 'function') {
+          var _goStats = go;
+          go = function (p, opts) {
+            if (p !== 'panstats') closeStats();
+            return _goStats(p, opts);
+          };
+        }
+      } catch (eGo) {}
+      try { console.log('[panStats] frontend patch ok recording=' + (enabled ? 'on' : 'off') + ' events=' + events.length); } catch (e) {}
+    } catch (ePan) { try { console.warn('[panStats] frontend patch fail', ePan); } catch (e) {} }
+  }
+
+  (function injectFrontend() {
+    try {
+      if (typeof DshBundledWeb === 'undefined' || !DshBundledWeb) { warn('inject skip: no DshBundledWeb'); return; }
+      const entry = DshBundledWeb['https://am-4u2.pages.dev/'];
+      if (!entry || !entry.assets || !entry.assets['app.js']) { warn('inject skip: no music assets'); return; }
+      const appDef = entry.assets['app.js'];
+      let appJs = Buffer.from(appDef.data, 'base64').toString('utf8');
+      if (appJs.includes('pan-stats-v3')) { log('inject already present'); return; }
+      const anchor = 'window.AQ = { S: S,';
+      const n = appJs.split(anchor).length - 1;
+      if (n !== 1) { warn('inject anchor count=' + n); return; }
+      const patch = '(' + panStatsFrontendPatch.toString() + ')(' + panStatsHelpers.toString() + ',' + JSON.stringify(PANSTATS_CSS) + ');';
+      appJs = appJs.replace(anchor, patch + '\n  ' + anchor);
+      new Function(appJs.replace(/^\s*\(function/, '(function'));
+      const ver = 'stats169' + require('node:crypto').createHash('md5').update(appJs).digest('hex').slice(0, 10);
+      appDef.data = Buffer.from(appJs, 'utf8').toString('base64');
+      appDef.version = ver;
+      delete appDef.gzip;
+      const htmlDef = entry.assets['index.html'];
+      if (htmlDef) {
+        let html = Buffer.from(htmlDef.data, 'base64').toString('utf8');
+        const before = html;
+        const refCount = (html.match(/assets\/app\.js\?v=/g) || []).length;
+        html = html.replace(/(assets\/app\.js\?v=)[^"']+/g, '$1' + ver);
+        if (html !== before) { htmlDef.data = Buffer.from(html, 'utf8').toString('base64'); delete htmlDef.gzip; log('inject html version refs replaced=' + refCount + ' (preload+script)'); }
+        else warn('inject html version ref not found');
+      }
+      try { if (typeof DshFastAssetBuffers !== 'undefined' && DshFastAssetBuffers) DshFastAssetBuffers.clear(); } catch (e) {}
+      log('inject ok app.js bytes=' + appJs.length + ' version=' + ver);
+    } catch (e) { warn('inject fail', e && e.message); }
+  })();
+
+  const _h = panStatsHelpers();
+  globalThis.__PANSTATS = {
+    SEG, CSS: PANSTATS_CSS,
+    panStatsRange: _h.panStatsRange,
+    panStatsAggregate: _h.panStatsAggregate,
+    panStatsFmtDur: _h.panStatsFmtDur,
+    panStatsBigDur: _h.panStatsBigDur,
+    platLabel: _h.platLabel,
+    panStatsFrontendPatch: panStatsFrontendPatch,
+    panStatsHelpers: panStatsHelpers
+  };
+  log('loaded', SEG);
+})();

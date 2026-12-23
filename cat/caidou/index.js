@@ -62669,7 +62669,7 @@ function pureLabel(clean, pan) {
   if (/^\d+$/.test(t)) return '线路' + t;
   return t;
 }
-const VARIANT_RE = /^(光鸭|百度|夸克|UC|天翼|移动|阿里|115|123|迅雷)(\(无限\)|（无限）|无限|\(免登\)|（免登）|免登|-\d+)?(?:·(.+))?$/;
+const VARIANT_RE = /^(光鸭|百度|夸克|UC|天翼|移动|阿里|115|123|迅雷)((?:\(无限\)|（无限）|无限|\(免登\)|（免登）|免登)?(?:-\d+)?)(?:·(.+))?$/;
 function variantOf(name) {
   // 原变体名归一: 百度(无限)/百度（无限）/百度无限 -> 百度无限; 夸克(免登) -> 夸克免登
   const m = VARIANT_RE.exec(S(name).replace(/\u200b/g, '').trim());
@@ -62684,7 +62684,9 @@ function classifyLine(from, group) {
   const base = (m286 && m286.get(from)) || (m285 && m285.get(from));
   if (base) {
     const v = variantOf(base) || { pan: S(base).replace(/无限$/, ''), variant: S(base) };
-    return { pan: v.pan, variant: v.variant, label: pureLabel(clean, v.pan), flag: base };
+    const mc = VARIANT_RE.exec(clean.trim());
+    const label = (mc && mc[3]) ? pureLabel(S(mc[3]).trim(), v.pan) : pureLabel(clean, v.pan);
+    return { pan: v.pan, variant: v.variant, label, flag: base };
   }
   const m = VARIANT_RE.exec(clean.trim());
   if (m) {
@@ -63028,4 +63030,849 @@ globalThis.__PANROWS290_TEST = { SEG, qualitySetting, organizeOn, classifyLine, 
 log('loaded', SEG, 'patch applied');
 })();
 // ===== end pan-rows-v290 =====
+
+
+;try{console.log('[panrows291] composite suffix patch applied count=2');}catch(e){}
+
+// ===== am-plat-v292 (appended segment, baseline v291) =====
+// Kimura 2026-12-23 GDriplay 里 Apple Music 右上角没有 QQ/网易/酷我/酷狗/咪咕
+// 平台切换(影视仓里有)。根因: app.js canShowPlatformSwitch() 只认原生 HTTP 桥
+// (window.fm.req 等)或已知壳 UA(FongMi/TVBox/CatVod...), GDriplay WebView 是
+// 默认 UA 且无桥 -> syncPlatBtn() 把 #platWrap display:none。
+// 修法: 页面由猫包本地服务下发(127.0.0.1/localhost/局域网 1344 端口,或
+// /Music/ /spider/webpage/ 路径)时同样显示切换——这时本就在壳内,网易走本地
+// ne254 转发,QQ/酷我/酷狗走 JSONP,咪咕走 adapter 兜底。公网直开快照源站
+// (am-4u2.pages.dev)仍按原逻辑隐藏。整段可删回滚 v291。日志 [amPlat292]。
+(function () {
+  if (globalThis.__AM_PLAT_V292) return;
+  globalThis.__AM_PLAT_V292 = true;
+  var SEG = 'am-plat-v292';
+  function log() { try { console.log.apply(console, ['[amPlat292]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  function warn() { try { console.warn.apply(console, ['[amPlat292][warn]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  var REPLACEMENTS = [
+    ["/* am-qishui-v241 am-fix-v243 am-lx7-v246 am-ne-hot-v253 am-ne-hot-v254 */",
+     "/* am-qishui-v241 am-fix-v243 am-lx7-v246 am-ne-hot-v253 am-ne-hot-v254 am-plat-v292 */", "marker", 1],
+    ["      } catch (eF) {}\n      // 真桥：WebToApp / AQNative / FongMi / Android / Capacitor / Cordova",
+     "      } catch (eF) {}\n" +
+     "      // am-plat-v292: 猫包本地服务下发(GDriplay/Koreplay 网页站源 127.0.0.1:1344/Music/)\n" +
+     "      // 无原生桥也显示平台切换; 网易走本地转发, 其余走 JSONP/adapter 兜底。\n" +
+     "      try {\n" +
+     "        var _h292 = String(location.hostname || \"\");\n" +
+     "        var _p292 = String(location.pathname || \"\");\n" +
+     "        if (_h292 === \"127.0.0.1\" || _h292 === \"localhost\" || _h292 === \"::1\" ||\n" +
+     "            String(location.port || \"\") === \"1344\" ||\n" +
+     "            _p292.indexOf(\"/Music/\") === 0 || _p292.indexOf(\"/spider/webpage/\") === 0) return true;\n" +
+     "      } catch (eH292) {}\n" +
+     "      // 真桥：WebToApp / AQNative / FongMi / Android / Capacitor / Cordova",
+     "plat-local-show", 1]
+  ];
+  function patchAppJs(appJs) {
+    var out = appJs, counts = {};
+    for (var i = 0; i < REPLACEMENTS.length; i++) {
+      var from = REPLACEMENTS[i][0], to = REPLACEMENTS[i][1], label = REPLACEMENTS[i][2], minCount = REPLACEMENTS[i][3];
+      var n = out.split(from).length - 1;
+      counts[label] = n;
+      if (n < (minCount || 1)) throw new Error('anchor missing ' + label + ' count=' + n);
+      out = out.split(from).join(to);
+    }
+    return { appJs: out, counts: counts };
+  }
+  (function injectFrontend() {
+    try {
+      if (typeof DshBundledWeb === 'undefined' || !DshBundledWeb) { warn('inject skip: no DshBundledWeb'); return; }
+      var entry = DshBundledWeb['https://am-4u2.pages.dev/'];
+      if (!entry || !entry.assets || !entry.assets['app.js']) { warn('inject skip: no music assets'); return; }
+      var appDef = entry.assets['app.js'];
+      var appJs = Buffer.from(appDef.data, 'base64').toString('utf8');
+      if (appJs.indexOf('am-plat-v292') >= 0) { log('inject already present'); return; }
+      if (appJs.indexOf('am-ne-hot-v254') < 0) { warn('inject skip: v254 patch not present'); return; }
+      var patched = patchAppJs(appJs);
+      appJs = patched.appJs;
+      new Function(appJs);
+      var ver = 'plat292' + require('node:crypto').createHash('md5').update(appJs).digest('hex').slice(0, 10);
+      appDef.data = Buffer.from(appJs, 'utf8').toString('base64');
+      appDef.version = ver;
+      delete appDef.gzip;
+      var htmlDef = entry.assets['index.html'];
+      if (htmlDef) {
+        var html = Buffer.from(htmlDef.data, 'base64').toString('utf8');
+        var before = html;
+        html = html.replace(/(assets\/app\.js\?v=)[^"']+/g, '$1' + ver);
+        html = html.replace(/(assets\/style\.css\?v=)[^"']+/g, '$1' + ver);
+        if (html !== before) { htmlDef.data = Buffer.from(html, 'utf8').toString('base64'); delete htmlDef.gzip; }
+        else warn('inject html version ref not found');
+      }
+      try { if (typeof DshFastAssetBuffers !== 'undefined' && DshFastAssetBuffers) DshFastAssetBuffers.clear(); } catch (e) {}
+      log('inject ok app.js bytes=' + appJs.length + ' version=' + ver + ' counts=' + JSON.stringify(patched.counts));
+    } catch (e) { warn('inject fail', e && e.message); }
+  })();
+  globalThis.__AM_PLAT292_TEST = { SEG: SEG, patchAppJs: patchAppJs };
+  log('loaded ' + SEG);
+})();
+// ===== end am-plat-v292 =====
+
+
+// ===== am-dock-v293 (appended segment, baseline v292) =====
+// Kimura 2026-12-23 视频: Apple Music 底栏横向滑动(拖出第 5 个「设置」)一点不丝滑。
+// 根因三处叠加:
+// 1) pan-stats 注入的 .tabbar 带 scroll-snap-type:x proximity + tab snap-align:start,
+//    拖动时浏览器吸附跟手指抢位移(本包 .h-row 注释早已写明 snap 不跟手)。
+// 2) .tabbar 自身带 backdrop-filter:saturate(220%) blur(48px), 滚动容器背着
+//    毛玻璃滚, WebView 每帧重绘 blur, 主线程掉帧。
+// 3) .tab:active scale(0.82)+.32s 弹簧过渡, 拖动全程 tab 缩着且过渡拖尾, 发粘。
+// 修法(外观不变): 去 snap; 玻璃背景/边框/阴影原样搬到 .dock::after 静态层,
+// .tabbar 本体透明只负责滚动; 滚动中加 .tb-scrolling 取消 tab 过渡/缩放,
+// 松手 140ms 后恢复点按反馈。收合/详情页玻璃层跟随淡出。整段可删回滚 v292。
+// 日志 [amDock293]。
+(function () {
+  if (globalThis.__AM_DOCK_V293) return;
+  globalThis.__AM_DOCK_V293 = true;
+  var SEG = 'am-dock-v293';
+  function log() { try { console.log.apply(console, ['[amDock293]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  function warn() { try { console.warn.apply(console, ['[amDock293][warn]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  var GLASS_CSS =
+    ".tabbar{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch;scroll-snap-type:none;overscroll-behavior-x:contain;touch-action:pan-x pan-y;background:transparent!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;border-color:transparent!important;box-shadow:none!important;position:relative;z-index:1;will-change:scroll-position}\\n" +
+    ".tabbar::-webkit-scrollbar{display:none;width:0;height:0}\\n" +
+    ".tabbar .tab{flex:0 0 25%;scroll-snap-align:none;transform:translateZ(0)}\\n" +
+    ".tabbar.tb-scrolling .tab{transition:none!important;transform:none!important}\\n" +
+    ".dock::after{content:\\\"\\\";position:absolute;left:0;right:0;bottom:0;height:calc(var(--nav) + 2px);border-radius:28px;background:linear-gradient(180deg,rgba(255,255,255,0.78) 0%,rgba(255,255,255,0.62) 100%);backdrop-filter:saturate(220%) blur(48px);-webkit-backdrop-filter:saturate(220%) blur(48px);border:0.5px solid rgba(255,255,255,0.55);box-shadow:0 10px 28px rgba(0,0,0,0.09),0 2px 8px rgba(0,0,0,0.04),inset 0 1px 0 rgba(255,255,255,0.95),inset 0 -0.5px 0 rgba(0,0,0,0.04);pointer-events:none;z-index:0;transform-origin:center bottom;transition:opacity .42s cubic-bezier(0.22,1,0.36,1),transform .46s cubic-bezier(0.22,1,0.36,1)}\\n" +
+    "html.dark .dock::after{background:rgba(28,28,30,0.82);border-color:rgba(255,255,255,0.08);box-shadow:0 8px 28px rgba(0,0,0,0.45),0 1px 0 rgba(255,255,255,0.04) inset}\\n" +
+    ".dock.collapsed::after,html.detail-open .dock::after{opacity:0;transform:scale(0.88) translateY(18px)}";
+  var REPLACEMENTS = [
+    ["am-ne-hot-v254 am-plat-v292 */",
+     "am-ne-hot-v254 am-plat-v292 am-dock-v293 */", "marker", 1],
+    [".tabbar{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity;overscroll-behavior-x:contain}\\n.tabbar::-webkit-scrollbar{display:none;width:0;height:0}\\n.tabbar .tab{flex:0 0 25%;scroll-snap-align:start}",
+     GLASS_CSS, "tabbar-glass", 1],
+    ['$$(".page").forEach(bindPageScroll);',
+     '$$(".page").forEach(bindPageScroll);\n' +
+     '  /* am-dock-v293: 底栏横滑中取消 tab 缩放/过渡, 松手恢复 */\n' +
+     '  try { var _tb293 = $("#tabbar"); if (_tb293 && !_tb293._dockSmooth293) { _tb293._dockSmooth293 = true; var _tbT293 = 0; _tb293.addEventListener("scroll", function () { if (!_tb293.classList.contains("tb-scrolling")) _tb293.classList.add("tb-scrolling"); clearTimeout(_tbT293); _tbT293 = setTimeout(function () { _tb293.classList.remove("tb-scrolling"); }, 140); }, { passive: true }); } } catch (e293) {}',
+     "scroll-class", 1]
+  ];
+  function patchAppJs(appJs) {
+    var out = appJs, counts = {};
+    for (var i = 0; i < REPLACEMENTS.length; i++) {
+      var from = REPLACEMENTS[i][0], to = REPLACEMENTS[i][1], label = REPLACEMENTS[i][2], minCount = REPLACEMENTS[i][3];
+      var n = out.split(from).length - 1;
+      counts[label] = n;
+      if (n < (minCount || 1)) throw new Error('anchor missing ' + label + ' count=' + n);
+      out = out.split(from).join(to);
+    }
+    return { appJs: out, counts: counts };
+  }
+  (function injectFrontend() {
+    try {
+      if (typeof DshBundledWeb === 'undefined' || !DshBundledWeb) { warn('inject skip: no DshBundledWeb'); return; }
+      var entry = DshBundledWeb['https://am-4u2.pages.dev/'];
+      if (!entry || !entry.assets || !entry.assets['app.js']) { warn('inject skip: no music assets'); return; }
+      var appDef = entry.assets['app.js'];
+      var appJs = Buffer.from(appDef.data, 'base64').toString('utf8');
+      if (appJs.indexOf('am-dock-v293') >= 0) { log('inject already present'); return; }
+      if (appJs.indexOf('am-plat-v292') < 0) { warn('inject skip: v292 patch not present'); return; }
+      var patched = patchAppJs(appJs);
+      appJs = patched.appJs;
+      new Function(appJs);
+      var ver = 'dock293' + require('node:crypto').createHash('md5').update(appJs).digest('hex').slice(0, 10);
+      appDef.data = Buffer.from(appJs, 'utf8').toString('base64');
+      appDef.version = ver;
+      delete appDef.gzip;
+      var htmlDef = entry.assets['index.html'];
+      if (htmlDef) {
+        var html = Buffer.from(htmlDef.data, 'base64').toString('utf8');
+        var before = html;
+        html = html.replace(/(assets\/app\.js\?v=)[^"']+/g, '$1' + ver);
+        html = html.replace(/(assets\/style\.css\?v=)[^"']+/g, '$1' + ver);
+        if (html !== before) { htmlDef.data = Buffer.from(html, 'utf8').toString('base64'); delete htmlDef.gzip; }
+        else warn('inject html version ref not found');
+      }
+      try { if (typeof DshFastAssetBuffers !== 'undefined' && DshFastAssetBuffers) DshFastAssetBuffers.clear(); } catch (e) {}
+      log('inject ok app.js bytes=' + appJs.length + ' version=' + ver + ' counts=' + JSON.stringify(patched.counts));
+    } catch (e) { warn('inject fail', e && e.message); }
+  })();
+  globalThis.__AM_DOCK293_TEST = { SEG: SEG, patchAppJs: patchAppJs };
+  log('loaded ' + SEG);
+})();
+// ===== end am-dock-v293 =====
+
+
+// ===== am-qishui-v294 (appended segment, baseline v293) =====
+// Kimura 2026-12-23: 加汽水平台,整曲先实测。实测(VM,免登录):
+// 官方 luna/search/all 曲目直达+歌单、search/playlist、playlist/detail、
+// h5/seo_track 歌词逐字均通;search/track 与 pc/track_v2 无 BDMS 签名空体不用,
+// 不借 MusicK 作者 signer。整曲取链:包内缝合音源(第一)与星海/雾隐 LX 脚本
+// 声明 qs,实测两首(BESTie Love Options inst 192s、晴天原版 186s)320k 均返回
+// douyinvod luna 直链(探活/时长见交付自测)。其余内置源不声明 qs 不参与。
+// 修法: PLATFORMS/PLAT_CYCLE 加汽水,search/all+歌单聚合搜索,歌单搜索/详情,
+// seo_track 歌词,缝合+雾隐 platforms 加 qishui(含存量 localStorage 校正),
+// platToLxCode qishui->qs,雾隐/淡月直连对 qs 跳过走 LX 脚本(直连映射无 qs 会串站),
+// 服务端 /qs294 白名单转发 api.qishui.com(在途去重+歌单详情5分钟缓存)。
+// 版权原唱试听(30-49s)经 /qs294size 探大小判试听后走 QQ 同名兜底。
+// 整段可删回滚 v293。日志 [amQs294]。
+(function () {
+  if (globalThis.__AM_QISHUI_V294) return;
+  globalThis.__AM_QISHUI_V294 = true;
+  var SEG = 'am-qishui-v294';
+  function log() { try { console.log.apply(console, ['[amQs294]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  function warn() { try { console.warn.apply(console, ['[amQs294][warn]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  var fix = { route: false, frontend: 0 };
+  var cache = {}, inflight = {};
+  var ALLOW = ['/luna/search/all', '/luna/search/playlist', '/luna/playlist/detail', '/luna/h5/seo_track'];
+  function allowed(u) {
+    try {
+      var x = new URL(u);
+      if (x.protocol !== 'https:' || x.hostname !== 'api.qishui.com') return false;
+      return ALLOW.indexOf(x.pathname) >= 0;
+    } catch (e) { return false; }
+  }
+  function fetchUpstream(url) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var finish = function (v) { if (!done) { done = true; resolve(v); } };
+      try {
+        var https = require('node:https');
+        var u = new URL(url);
+        var req = https.request({
+          hostname: u.hostname, path: u.pathname + u.search, method: 'GET',
+          headers: {
+            Referer: 'https://www.qishui.com/', Accept: 'application/json',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134 Safari/537.36',
+          },
+        }, function (res) {
+          var chunks = [];
+          res.on('data', function (d) { chunks.push(d); });
+          res.on('end', function () { finish({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }); });
+        });
+        req.on('error', function (e) { finish({ status: 502, body: JSON.stringify({ code: 502, error: String(e && e.message || e) }) }); });
+        req.setTimeout(10000, function () { try { req.destroy(); } catch (e) {} finish({ status: 504, body: '{"code":504,"error":"timeout"}' }); });
+        req.end();
+      } catch (e) { finish({ status: 502, body: '{"code":502}' }); }
+    });
+  }
+  function countOf(body) {
+    try {
+      var j = JSON.parse(body);
+      if (j && j.result_groups) return j.result_groups.reduce(function (n, g) { return n + ((g && g.data) || []).length; }, 0);
+      if (j && j.media_resources) return j.media_resources.length;
+      if (j && j.lyric && j.lyric.content) return String(j.lyric.content).split('\n').length;
+      return 0;
+    } catch (e) { return -1; }
+  }
+  function getUpstream(url) {
+    var path = '';
+    try { path = new URL(url).pathname; } catch (e) {}
+    var cacheable = path === '/luna/playlist/detail';
+    var hit = cache[url];
+    if (cacheable && hit && Date.now() - hit.at < 5 * 60 * 1000) return Promise.resolve({ status: hit.status, body: hit.body, cached: true });
+    if (inflight[url]) return inflight[url];
+    var t0 = Date.now();
+    var p = fetchUpstream(url).then(function (r) {
+      delete inflight[url];
+      var count = countOf(r.body);
+      log('fetch path=' + path + ' status=' + r.status + ' count=' + count + ' bytes=' + r.body.length + ' ms=' + (Date.now() - t0));
+      if (cacheable && r.status === 200 && count > 0) cache[url] = { at: Date.now(), status: r.status, body: r.body };
+      return r;
+    });
+    inflight[url] = p;
+    return p;
+  }
+  async function handleQs294(req, reply) {
+    var q = (req && req.query) || {};
+    var url = String(q.u || '');
+    if (!allowed(url)) { reply.code(400).send({ code: 400, error: 'bad url' }); return; }
+    var r = await getUpstream(url);
+    if (r.cached) log('cache hit bytes=' + r.body.length);
+    reply.code(r.status).header('content-type', 'application/json; charset=utf-8').send(r.body);
+  }
+
+  function handleQsSize294(req, reply) {
+    var q = (req && req.query) || {};
+    var url = String(q.u || '');
+    var host = '';
+    try { var x = new URL(url); host = x.hostname; if (x.protocol !== 'https:') host = ''; } catch (e) {}
+    if (!/(^|\.)douyinvod\.com$/.test(host)) { reply.code(400).send({ code: 400, error: 'bad url' }); return; }
+    try {
+      var https = require('node:https');
+      var u = new URL(url);
+      var r2 = https.request({
+        hostname: u.hostname, path: u.pathname + u.search, method: 'GET',
+        headers: { Range: 'bytes=0-0', 'User-Agent': 'Mozilla/5.0' },
+      }, function (res) {
+        var cr = String(res.headers['content-range'] || '');
+        var m = cr.match(/\/(\d+)\s*$/);
+        var total = m ? Number(m[1]) : Number(res.headers['content-length'] || 0);
+        try { res.destroy(); } catch (e) {}
+        log('size status=' + res.statusCode + ' total=' + total);
+        reply.code(200).header('content-type', 'application/json; charset=utf-8').send(JSON.stringify({ total: total }));
+      });
+      r2.on('error', function () { reply.code(502).send({ code: 502, total: 0 }); });
+      r2.setTimeout(8000, function () { try { r2.destroy(); } catch (e) {} reply.code(504).send({ code: 504, total: 0 }); });
+      r2.end();
+    } catch (e) { reply.code(502).send({ code: 502, total: 0 }); }
+  }
+  try {
+    if (typeof wlt === 'function') {
+      var _wlt = wlt;
+      wlt = async function (t) {
+        var r = await _wlt(t);
+        try {
+          if (t && t.get) { t.get('/qs294', handleQs294); t.get('/qs294size', handleQsSize294); fix.route = true; log('route mounted /website/guangyapan/qs294'); }
+        } catch (e) { warn('mount route fail', e && e.message); }
+        return r;
+      };
+      log('wlt wrapped qs294 route');
+    } else warn('wlt not found');
+  } catch (e) { warn('wrap wlt fail', e && e.message); }
+
+  var REPLACEMENTS = [["am-plat-v292 am-dock-v293 */", "am-plat-v292 am-dock-v293 am-qishui-v294 */", "marker", 1], ["    if (p === \"qs\" || p === \"qishui\" || p === \"soda\") return \"qq\";", "    if (p === \"qs\" || p === \"qishui\" || p === \"soda\") return \"qishui\";", "normPlat-qs", 1], ["{ id: \"fenghe\", name: \"缝合音源(贰)\", platform: \"qq\", platforms: [\"qq\", \"netease\", \"kugou\", \"kuwo\", \"migu\"], type: \"js\", enabled: true, builtin: true, lxScript: BUILTIN_LX_FENGHE }", "{ id: \"fenghe\", name: \"缝合音源(贰)\", platform: \"qq\", platforms: [\"qq\", \"netease\", \"kugou\", \"kuwo\", \"migu\", \"qishui\"], type: \"js\", enabled: true, builtin: true, lxScript: BUILTIN_LX_FENGHE }", "default-fenghe-qs", 1], ["{ id: \"yuxi\", name: \"雾隐青山\", platform: \"qq\", platforms: [\"qq\", \"netease\", \"kugou\", \"kuwo\", \"migu\"], type: \"js\", enabled: true, builtin: true, lxScript: BUILTIN_LX_ZORA_XINGHAI, script: BUILTIN_LX_ZORA_XINGHAI }", "{ id: \"yuxi\", name: \"雾隐青山\", platform: \"qq\", platforms: [\"qq\", \"netease\", \"kugou\", \"kuwo\", \"migu\", \"qishui\"], type: \"js\", enabled: true, builtin: true, lxScript: BUILTIN_LX_ZORA_XINGHAI, script: BUILTIN_LX_ZORA_XINGHAI }", "default-yuxi-qs", 1], ["          var fhNeed = [\"qq\", \"netease\", \"kugou\", \"kuwo\", \"migu\"];\n          var fhCur = (Array.isArray(s.platforms) ? s.platforms.slice() : (s.platform ? [s.platform] : [])).filter(function (p) { return p !== \"qishui\"; });", "          var fhNeed = [\"qq\", \"netease\", \"kugou\", \"kuwo\", \"migu\", \"qishui\"];\n          var fhCur = Array.isArray(s.platforms) ? s.platforms.slice() : (s.platform ? [s.platform] : []);", "stored-fenghe-qs", 1], ["          var need = [\"qq\", \"netease\", \"kugou\", \"kuwo\", \"migu\"];\n          var cur = (Array.isArray(s.platforms) ? s.platforms.slice() : (s.platform ? [s.platform] : [])).filter(function (p) { return p !== \"qishui\"; });", "          var need = isYuxi ? [\"qq\", \"netease\", \"kugou\", \"kuwo\", \"migu\", \"qishui\"] : [\"qq\", \"netease\", \"kugou\", \"kuwo\", \"migu\"];\n          var cur = (Array.isArray(s.platforms) ? s.platforms.slice() : (s.platform ? [s.platform] : [])).filter(function (p) { return p !== \"qishui\" || isYuxi; });", "stored-yuxi-qs", 1], ["  async function searchSongs(kw, page) {", "\n  /* —— 汽水音乐（am-qishui-v294）：官方免签 search/all 曲目直达 + 歌单聚合，\n     歌词 seo_track 逐字转 LRC；整曲取链走 LX qs（缝合/星海实测 luna 直链）。\n     请求先走猫包本地 /qs294 转发（无 CORS），失败再 adapter 原生桥。 —— */\n  function qsCover294(u) {\n    try {\n      if (u && u.uri && u.urls && u.urls[0]) return u.urls[0] + u.uri + \"~tplv-b829550vbb-crop-center:400:400.jpeg\";\n      if (typeof u === \"string\" && /^https?:/.test(u)) return u;\n    } catch (e) {}\n    return \"\";\n  }\n  function qsTrackSong294(t) {\n    if (!t || !t.id || !t.name) return null;\n    var artist = (t.artists || []).map(function (a) { return (a && a.name) || \"\"; }).filter(Boolean).join(\" / \");\n    var cover = qsCover294(t.album && t.album.url_cover);\n    return {\n      name: stripEm(t.name),\n      artist: stripEm(artist) || \"未知\",\n      songmid: String(t.id),\n      id: String(t.id),\n      albummid: String((t.album && t.album.id) || \"\"),\n      album: stripEm((t.album && t.album.name) || \"\"),\n      cover: cover ? fixCover(cover) : \"\",\n      interval: Math.round((t.duration || 0) / 1000),\n      duration: Math.round((t.duration || 0) / 1000),\n      source: \"qishui\",\n    };\n  }\n  async function qsGetJson294(url) {\n    // 1) 猫包本地转发（GDriplay/Koreplay 网页站源同源，无 CORS）\n    try {\n      var local = await Promise.race([\n        fetch(\"/website/guangyapan/qs294?u=\" + encodeURIComponent(url), { credentials: \"omit\" }).then(function (r) { return r.text(); }),\n        new Promise(function (r) { setTimeout(function () { r(\"\"); }, 7000); }),\n      ]);\n      var d0 = parseSearchBody(local);\n      if (d0 && (d0.result_groups || d0.media_resources || d0.playlist || d0.lyric || d0.seo_track)) return d0;\n    } catch (eL) {}\n    // 2) 原生桥 / adapter 兜底\n    try {\n      var txt = await adapterRequest(url, { headers: { Referer: \"https://www.qishui.com/\", Accept: \"application/json\" }, timeout: 8 });\n      return parseSearchBody(txt);\n    } catch (eA) { return null; }\n  }\n  function qsScore294(s, kw, tokens) {\n    var sc = 0;\n    tokens.forEach(function (tk) {\n      if (!tk) return;\n      if (s.name.indexOf(tk) >= 0) sc += 3;\n      if (s.artist.indexOf(tk) >= 0) sc += 2;\n      if (s.album && s.album.indexOf(tk) >= 0) sc += 1;\n    });\n    if (s.name === kw) sc += 5;\n    return sc;\n  }\n  async function searchQishui(kw, page) {\n    if (!kw) return [];\n    page = page || 1;\n    var base = \"https://api.qishui.com/luna/\";\n    var tail = \"&aid=386088&device_platform=web&channel=pc_web\";\n    var songs = [];\n    var seen = {};\n    var playlists = [];\n    function pushTrack(t) {\n      var s = qsTrackSong294(t);\n      if (s && !seen[s.songmid]) { seen[s.songmid] = 1; songs.push(s); }\n    }\n    // 1) search/all：曲目直达 + 歌单（免登录实测通；search/track 无签名空体不用）\n    try {\n      var d1 = await qsGetJson294(base + \"search/all?q=\" + encodeURIComponent(kw) + tail);\n      ((d1 && d1.result_groups) || []).forEach(function (g) {\n        ((g && g.data) || []).forEach(function (x) {\n          var e = (x && x.entity) || {};\n          pushTrack((e.track_wrapper && e.track_wrapper.track) || e.track || null);\n          if (e.playlist && e.playlist.id) playlists.push(e.playlist);\n        });\n      });\n    } catch (e1) { console.warn(\"[qishui] search/all fail\", e1); }\n    // 2) 歌单详情聚合补齐（并行 3 个；原唱常只在歌单里）\n    var tokens = String(kw).split(/\\s+/).filter(Boolean);\n    var directGood = songs.filter(function (s) { return qsScore294(s, kw, tokens) >= 5; }).length;\n    if (songs.length < 12 || directGood < 3) {\n      var start = Math.max(0, (page - 1) * 2);\n      var take = playlists.slice(start, start + 3);\n      if (!take.length && page > 1) take = playlists.slice(0, 3);\n      var packs = await Promise.all(take.map(function (p) {\n        return qsGetJson294(base + \"playlist/detail?playlist_id=\" + encodeURIComponent(p.id) + tail).catch(function () { return null; });\n      }));\n      packs.forEach(function (d3) {\n        ((d3 && d3.media_resources) || []).forEach(function (m) {\n          var e = (m && m.entity) || {};\n          pushTrack((e.track_wrapper && e.track_wrapper.track) || e.track || null);\n        });\n      });\n    }\n    songs.forEach(function (s) { s._qsScore = qsScore294(s, kw, tokens); });\n    var scored = songs.filter(function (s) { return s._qsScore > 0; });\n    var out = (scored.length ? scored : songs).sort(function (a, b) { return (b._qsScore || 0) - (a._qsScore || 0); });\n    out.forEach(function (s) { try { delete s._qsScore; } catch (e) {} });\n    return out.slice(0, 30);\n  }\n  async function searchPlaylistsQishui(kw) {\n    if (!kw) return [];\n    var tail = \"&aid=386088&device_platform=web&channel=pc_web\";\n    try {\n      var d = await qsGetJson294(\"https://api.qishui.com/luna/search/playlist?q=\" + encodeURIComponent(kw) + tail);\n      var out = [];\n      var seen = {};\n      ((d && d.result_groups) || []).forEach(function (g) {\n        ((g && g.data) || []).forEach(function (x) {\n          var p = x && x.entity && x.entity.playlist;\n          if (!p || !p.id || seen[p.id]) return;\n          seen[p.id] = 1;\n          var cover = qsCover294(p.url_cover);\n          out.push({\n            id: String(p.id),\n            name: stripEm(p.title || p.name || \"\"),\n            cover: cover ? fixCover(cover) : \"\",\n            source: \"qishui\",\n            creator: (p.owner && p.owner.nickname) || \"\",\n            desc: stripEm(p.desc || \"\"),\n            type: \"playlist\",\n          });\n        });\n      });\n      return out.filter(function (p) { return p.name; }).slice(0, 30);\n    } catch (e) { return []; }\n  }\n  async function qishuiPlaylistSongs(id) {\n    if (!id) return [];\n    var tail = \"&aid=386088&device_platform=web&channel=pc_web\";\n    try {\n      var d = await qsGetJson294(\"https://api.qishui.com/luna/playlist/detail?playlist_id=\" + encodeURIComponent(id) + tail);\n      var out = [];\n      var seen = {};\n      ((d && d.media_resources) || []).forEach(function (m) {\n        var e = (m && m.entity) || {};\n        var s = qsTrackSong294((e.track_wrapper && e.track_wrapper.track) || e.track || null);\n        if (s && !seen[s.songmid]) { seen[s.songmid] = 1; out.push(s); }\n      });\n      return out;\n    } catch (e) { return []; }\n  }\n  async function API_lyricQishui(song) {\n    try {\n      var id = (song && (song.songmid || song.id)) || \"\";\n      if (!id) return { lyric: \"\", trans: \"\" };\n      var d = await qsGetJson294(\"https://api.qishui.com/luna/h5/seo_track?track_id=\" + encodeURIComponent(id) + \"&aid=386088\");\n      var content = d && d.lyric && d.lyric.content;\n      if (!content) return { lyric: \"\", trans: \"\" };\n      var lines = [];\n      String(content).split(/\\r?\\n/).forEach(function (line) {\n        var m = String(line || \"\").match(/^\\[(\\d+)\\s*,\\s*\\d+\\](.*)$/);\n        if (!m) return;\n        var startMs = parseInt(m[1], 10);\n        var text = String(m[2] || \"\").replace(/<[^>]*>/g, \"\").trim();\n        if (!text) return;\n        var sec = startMs / 1000;\n        var mm = Math.floor(sec / 60);\n        var ss = sec - mm * 60;\n        lines.push(\"[\" + (mm < 10 ? \"0\" : \"\") + mm + \":\" + (ss < 10 ? \"0\" : \"\") + ss.toFixed(2) + \"]\" + text);\n      });\n      if (lines.length < 2) return { lyric: \"\", trans: \"\" };\n      return { lyric: lines.join(\"\\n\"), trans: \"\" };\n    } catch (e) { return { lyric: \"\", trans: \"\" }; }\n  }\n\n  async function qsIsPreview294(url, song, q) {\n    // 版权原唱无签名常只给 30-49s 试听: 用本地转发探总大小, 不足整曲一半判试听\n    try {\n      var interval = Number((song && (song.interval || song.duration)) || 0);\n      if (!interval || interval < 60 || !/douyinvod\\.com/i.test(String(url || \"\"))) return false;\n      var br = q === \"128k\" ? 128000 : 320000;\n      var txt = await Promise.race([\n        fetch(\"/website/guangyapan/qs294size?u=\" + encodeURIComponent(url), { credentials: \"omit\" }).then(function (r) { return r.text(); }),\n        new Promise(function (r) { setTimeout(function () { r(\"\"); }, 3500); }),\n      ]);\n      var d = parseSearchBody(txt);\n      var total = d && Number(d.total || 0);\n      if (!total) return false;\n      var preview = total < interval * br / 8 * 0.5;\n      if (preview) console.warn(\"[qishui] preview only total=\" + total + \" interval=\" + interval + \" q=\" + q);\n      return preview;\n    } catch (e) { return false; }\n  }\n\n  async function searchSongs(kw, page) {", "qs-funcs", 1], ["      else if (plat === \"migu\") list = await searchMigu(kw, page);\n      else list = await searchQQ(kw, page);", "      else if (plat === \"migu\") list = await searchMigu(kw, page);\n      else if (plat === \"qishui\") list = await searchQishui(kw, page);\n      else list = await searchQQ(kw, page);", "search-dispatch-qs", 1], ["    if ((!list || !list.length) && plat !== \"qq\" && plat !== \"netease\" && plat !== \"bilibili\" && plat !== \"bili\") {", "    if ((!list || !list.length) && plat !== \"qq\" && plat !== \"netease\" && plat !== \"qishui\" && plat !== \"bilibili\" && plat !== \"bili\") {", "search-no-qq-fallback-qs", 1], ["      else if (plat === \"migu\") list = await searchPlaylistsMigu(kw);\n      else list = await searchPlaylistsQQ(kw);", "      else if (plat === \"migu\") list = await searchPlaylistsMigu(kw);\n      else if (plat === \"qishui\") list = await searchPlaylistsQishui(kw);\n      else list = await searchPlaylistsQQ(kw);", "playlists-dispatch-qs", 1], ["        else if (plat === \"migu\") list = await searchPlaylistsMigu(kw);\n      } catch (eR) {}", "        else if (plat === \"migu\") list = await searchPlaylistsMigu(kw);\n        else if (plat === \"qishui\") list = await searchPlaylistsQishui(kw);\n      } catch (eR) {}", "playlists-retry-qs", 1], ["      if (source === \"kugou\") return await fetchPlaylistMetaKugou(id);\n      // qq / migu fallback to qq-style (migu playlists rare)", "      if (source === \"kugou\") return await fetchPlaylistMetaKugou(id);\n      if (source === \"qishui\") return { intro: \"\", title: \"\", cover: \"\" };\n      // qq / migu fallback to qq-style (migu playlists rare)", "playlist-meta-qs", 1], ["      else if (psrc === \"kugou\" && id) songsP = kugouPlaylistSongs(id).catch(function () { return []; });", "      else if (psrc === \"kugou\" && id) songsP = kugouPlaylistSongs(id).catch(function () { return []; });\n      else if (psrc === \"qishui\" && id) songsP = qishuiPlaylistSongs(id).catch(function () { return []; });", "playlist-open-qs", 1], ["    { id: \"migu\", name: \"咪咕\" },\n  ];\n  var PLATFORM_BILI", "    { id: \"migu\", name: \"咪咕\" },\n    { id: \"qishui\", name: \"汽水\" },\n  ];\n  var PLATFORM_BILI", "PLATFORMS-qs", 1], ["  if (S.platform === \"qishui\" || S.platform === \"qs\" || S.platform === \"soda\") { S.platform = \"qq\"; try { localStorage.setItem(\"aq_plat\", \"qq\"); } catch (eQsMig) {} }", "  if (S.platform === \"qs\" || S.platform === \"soda\") { S.platform = \"qishui\"; try { localStorage.setItem(\"aq_plat\", \"qishui\"); } catch (eQsMig) {} }", "plat-migration-qs", 1], ["        migu: \"#ed4141\",\n        bilibili: \"#fb7299\",", "        migu: \"#ed4141\",\n        qishui: \"#1db9a8\",\n        bilibili: \"#fb7299\",", "accent-qs", 1], ["migu: \"咪咕\"", "migu: \"咪咕\", qishui: \"汽水\"", "label-maps-qs", 5], ["return ({ qq: \"tx\", netease: \"wy\", kugou: \"kg\", kuwo: \"kw\", migu: \"mg\", tx: \"tx\", wy: \"wy\", kg: \"kg\", kw: \"kw\", mg: \"mg\" })[p] || \"tx\";", "return ({ qq: \"tx\", netease: \"wy\", kugou: \"kg\", kuwo: \"kw\", migu: \"mg\", qishui: \"qs\", tx: \"tx\", wy: \"wy\", kg: \"kg\", kw: \"kw\", mg: \"mg\", qs: \"qs\" })[p] || \"tx\";", "platToLxCode-qs", 1], ["    if (src.id === \"changqing\" || (src.name === \"淡月疏星\" && (src.lxScript || src.script))) {", "    if (songPlat !== \"qishui\" && (src.id === \"changqing\" || (src.name === \"淡月疏星\" && (src.lxScript || src.script)))) {", "changqing-direct-no-qs", 1], ["    if (src.id === \"yuxi\" || (src.name === \"雾隐青山\" && (src.lxScript || src.script))) {", "    if (songPlat !== \"qishui\" && (src.id === \"yuxi\" || (src.name === \"雾隐青山\" && (src.lxScript || src.script)))) {", "yuxi-direct-no-qs", 1], ["            else if (plat === \"migu\") ly = await API_lyricMigu(bestSong);\n            else ly = await API_lyric(id);", "            else if (plat === \"migu\") ly = await API_lyricMigu(bestSong);\n            else if (plat === \"qishui\") ly = await API_lyricQishui(bestSong);\n            else ly = await API_lyric(id);", "lyric-best-qs", 1], ["        if (platform === \"migu\") return await API_lyricMigu(s || song);\n        return await API_lyric(id);", "        if (platform === \"migu\") return await API_lyricMigu(s || song);\n        if (platform === \"qishui\") return await API_lyricQishui(s || song);\n        return await API_lyric(id);", "lyric-fromsrc-qs", 1], ["        else if (fp.plat === \"migu\") res = await API_lyricMigu(fp.best);", "        else if (fp.plat === \"migu\") res = await API_lyricMigu(fp.best);\n        else if (fp.plat === \"qishui\") res = await API_lyricQishui(fp.best);", "lyric-fp-qs", 1], ["        else if (p.plat === \"migu\") res = await API_lyricMigu(p.best);", "        else if (p.plat === \"migu\") res = await API_lyricMigu(p.best);\n        else if (p.plat === \"qishui\") res = await API_lyricQishui(p.best);", "lyric-p-qs", 1], ["        if (plat === \"migu\") return await API_lyricMigu(item);\n        return await API_lyric(id);", "        if (plat === \"migu\") return await API_lyricMigu(item);\n        if (plat === \"qishui\") return await API_lyricQishui(item);\n        return await API_lyric(id);", "lyric-from-qs", 1], ["    { id: \"migu\", name: \"咪咕\" },\n  ];\n\n  async function searchOnPlatform", "    { id: \"migu\", name: \"咪咕\" },\n    { id: \"qishui\", name: \"汽水\" },\n  ];\n\n  async function searchOnPlatform", "PLAT_CYCLE-qs", 1], ["      if (plat === \"migu\") return (await searchMigu(kw, 1)) || [];\n      return (await searchQQ(kw)) || [];", "      if (plat === \"migu\") return (await searchMigu(kw, 1)) || [];\n      if (plat === \"qishui\") return (await searchQishui(kw, 1)) || [];\n      return (await searchQQ(kw)) || [];", "searchOnPlatform-qs", 1], ["    else if (curPlat === \"qs\" || curPlat === \"soda\" || curPlat === \"qishui\") curPlat = \"qq\";", "    else if (curPlat === \"qs\" || curPlat === \"soda\") curPlat = \"qishui\";", "cycle-cur-qs", 1], ["    else if ([\"qq\", \"netease\", \"kuwo\", \"kugou\", \"migu\"].indexOf(curPlat) < 0) curPlat = \"qq\";", "    else if ([\"qq\", \"netease\", \"kuwo\", \"kugou\", \"migu\", \"qishui\"].indexOf(curPlat) < 0) curPlat = \"qq\";", "cycle-allowed-qs", 1], ["    if (plat === \"netease\") pickN = Math.min(pickN, 3);", "    if (plat === \"netease\" || plat === \"qishui\") pickN = Math.min(pickN, 3);", "pool-pickn-qs", 1], ["    var perTimeout = (plat === \"netease\") ? 9000 : 4500;", "    var perTimeout = (plat === \"netease\" || plat === \"qishui\") ? 9000 : 4500;", "pool-timeout-qs", 1], ["      if (plat === \"netease\" && s.source && s.source !== \"netease\") return false;", "      if ((plat === \"netease\" || plat === \"qishui\") && s.source && s.source !== plat) return false;", "pool-source-guard-qs", 1], ["        var url = await trySourcesInOrder(chain, song, mid, q);\n        if (url) {", "        var url = await trySourcesInOrder(chain, song, mid, q);\n        if (url && songPlat === \"qishui\" && await qsIsPreview294(url, song, q)) url = null;\n        if (url) {", "preview-fallback-qs", 1], ["        '<label><input type=\"checkbox\" value=\"migu\" /> 咪咕</label>' +", "        '<label><input type=\"checkbox\" value=\"migu\" /> 咪咕</label>' +\n        '<label><input type=\"checkbox\" value=\"qishui\" /> 汽水</label>' +", "editor-qs", 1]];
+
+  function patchAppJs(appJs) {
+    var out = appJs, counts = {};
+    for (var i = 0; i < REPLACEMENTS.length; i++) {
+      var from = REPLACEMENTS[i][0], to = REPLACEMENTS[i][1], label = REPLACEMENTS[i][2], minCount = REPLACEMENTS[i][3];
+      var n = out.split(from).length - 1;
+      counts[label] = n;
+      if (n < (minCount || 1)) throw new Error('anchor missing ' + label + ' count=' + n);
+      out = out.split(from).join(to);
+    }
+    return { appJs: out, counts: counts };
+  }
+  (function injectFrontend() {
+    try {
+      if (typeof DshBundledWeb === 'undefined' || !DshBundledWeb) { warn('inject skip: no DshBundledWeb'); return; }
+      var entry = DshBundledWeb['https://am-4u2.pages.dev/'];
+      if (!entry || !entry.assets || !entry.assets['app.js']) { warn('inject skip: no music assets'); return; }
+      var appDef = entry.assets['app.js'];
+      var appJs = Buffer.from(appDef.data, 'base64').toString('utf8');
+      if (appJs.indexOf('am-qishui-v294') >= 0) { log('inject already present'); return; }
+      if (appJs.indexOf('am-dock-v293') < 0) { warn('inject skip: v293 patch not present'); return; }
+      var patched = patchAppJs(appJs);
+      appJs = patched.appJs;
+      new Function(appJs);
+      var ver = 'qs294' + require('node:crypto').createHash('md5').update(appJs).digest('hex').slice(0, 10);
+      appDef.data = Buffer.from(appJs, 'utf8').toString('base64');
+      appDef.version = ver;
+      delete appDef.gzip;
+      var htmlDef = entry.assets['index.html'];
+      if (htmlDef) {
+        var html = Buffer.from(htmlDef.data, 'base64').toString('utf8');
+        var before = html;
+        html = html.replace(/(assets\/app\.js\?v=)[^"']+/g, '$1' + ver);
+        html = html.replace(/(assets\/style\.css\?v=)[^"']+/g, '$1' + ver);
+        if (html !== before) { htmlDef.data = Buffer.from(html, 'utf8').toString('base64'); delete htmlDef.gzip; }
+        else warn('inject html version ref not found');
+      }
+      try { if (typeof DshFastAssetBuffers !== 'undefined' && DshFastAssetBuffers) DshFastAssetBuffers.clear(); } catch (e) {}
+      fix.frontend = 1;
+      log('inject ok app.js bytes=' + appJs.length + ' version=' + ver + ' counts=' + JSON.stringify(patched.counts));
+    } catch (e) { warn('inject fail', e && e.message); }
+  })();
+  globalThis.__AM_QISHUI294_TEST = { SEG: SEG, patchAppJs: patchAppJs, fix: fix };
+  log('loaded ' + SEG);
+})();
+// ===== end am-qishui-v294 =====
+
+
+// ===== am-vinyl-v295 (appended segment, baseline v293, stacks on v294) =====
+// Kimura 2026-12-23: 播放页样式加唱片,切换就是唱臂加唱盘,不要图片。
+// 设置「播放页样式」经典/沉浸后加第三档「唱片」(data-np=vinyl,存 aq_np_style)。
+// 唱片档:封面图与背景海报图都隐藏,纯 CSS 画黑胶唱盘(纹路+取色盘芯,无图片)
+// + 唱臂(底座/臂杆/唱头);播放时唱盘旋转、唱臂落到盘面,暂停唱臂抬回右侧、
+// 唱盘停转。复用现成 #np.is-playing 播放态(setPlaying 维护),不另加监听。
+// 整段可删回滚。日志 [amVinyl295]。
+(function () {
+  if (globalThis.__AM_VINYL_V295) return;
+  globalThis.__AM_VINYL_V295 = true;
+  var SEG = 'am-vinyl-v295';
+  function log() { try { console.log.apply(console, ['[amVinyl295]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  function warn() { try { console.warn.apply(console, ['[amVinyl295][warn]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+
+  // 注入到 app.js 的前端代码:建唱盘 DOM + CSS。ensureVinyl295 由 applyNpStyle 调用。
+  var FRONT = [
+    '  /* am-vinyl-v295: 唱片样式(唱臂+唱盘,纯 CSS 无图片) */',
+    '  function ensureVinyl295() {',
+    '    try {',
+    '      if (!document.getElementById("amVinyl295Css")) {',
+    '        var st = document.createElement("style");',
+    '        st.id = "amVinyl295Css";',
+    '        st.textContent = [',
+    '          ".np-vinyl{display:none}",',
+    '          ".np.vinyl .np-art{display:none!important}",',
+    '          ".np.vinyl .np-bg img{opacity:0!important}",',
+    '          ".np.vinyl .np-vinyl{display:block;position:relative;width:min(80vw,348px);aspect-ratio:1;margin:0 auto}",',
+    '          ".vinyl-disc{position:absolute;left:1%;top:7%;width:86%;height:86%;border-radius:50%;background:repeating-radial-gradient(circle at 50% 50%,#101012 0 2px,#1d1d20 2px 4px);box-shadow:0 24px 52px rgba(0,0,0,.34),0 6px 16px rgba(0,0,0,.20),inset 0 0 0 2px rgba(255,255,255,.05);animation:vinylSpin295 3.6s linear infinite;animation-play-state:paused;will-change:transform}",',
+    '          ".np.vinyl.is-playing .vinyl-disc{animation-play-state:running}",',
+    '          "@keyframes vinylSpin295{to{transform:rotate(360deg)}}",',
+    '          ".vinyl-disc::before{content:\\"\\";position:absolute;inset:9%;border-radius:50%;border:1px solid rgba(255,255,255,.07)}",',
+    '          ".vinyl-disc::after{content:\\"\\";position:absolute;inset:24%;border-radius:50%;border:1px solid rgba(255,255,255,.06)}",',
+    '          ".vinyl-label{position:absolute;left:50%;top:50%;width:35%;height:35%;transform:translate(-50%,-50%);border-radius:50%;background:radial-gradient(circle at 38% 34%,rgba(var(--np-c1),.95),rgba(var(--np-c2),.95) 78%);box-shadow:inset 0 0 0 2px rgba(255,255,255,.25),0 2px 8px rgba(0,0,0,.25)}",',
+    '          ".vinyl-hole{position:absolute;left:50%;top:50%;width:5.5%;height:5.5%;transform:translate(-50%,-50%);border-radius:50%;background:#f5f5f7;box-shadow:inset 0 1px 3px rgba(0,0,0,.35)}",',
+    '          ".np-vinyl::after{content:\\"\\";position:absolute;left:1%;top:7%;width:86%;height:86%;border-radius:50%;pointer-events:none;background:conic-gradient(from 210deg,transparent 0deg,rgba(255,255,255,.10) 24deg,transparent 58deg,transparent 168deg,rgba(255,255,255,.07) 196deg,transparent 232deg)}",',
+    '          ".vinyl-arm{position:absolute;left:91%;top:7%;width:0;height:34%;transform-origin:50% 0;transform:rotate(3deg);transition:transform .9s cubic-bezier(.22,1,.36,1);z-index:2;pointer-events:none}",',
+    '          ".np.vinyl.is-playing .vinyl-arm{transform:rotate(23deg)}",',
+    '          ".vinyl-arm-base{position:absolute;left:-23px;top:-23px;width:46px;height:46px;border-radius:50%;background:radial-gradient(circle at 36% 32%,#ffffff,#d8d8de 58%,#a9a9b3);box-shadow:0 8px 20px rgba(0,0,0,.22),inset 0 1px 1px rgba(255,255,255,.9)}",',
+    '          ".vinyl-arm-base::after{content:\\"\\";position:absolute;left:50%;top:50%;width:15px;height:15px;transform:translate(-50%,-50%);border-radius:50%;background:radial-gradient(circle at 38% 34%,#fdfdfd,#b9b9c2);box-shadow:inset 0 1px 3px rgba(0,0,0,.28)}",',
+    '          ".vinyl-arm-rod{position:absolute;left:-2.5px;top:0;width:5px;height:100%;border-radius:3px;background:linear-gradient(90deg,#c9c9d1,#f4f4f7 45%,#a7a7b1);box-shadow:0 4px 10px rgba(0,0,0,.18)}",',
+    '          ".vinyl-arm-head{position:absolute;left:-7px;bottom:-7px;width:27px;height:15px;border-radius:4px;background:linear-gradient(180deg,#ffffff,#dcdce2);box-shadow:0 5px 12px rgba(0,0,0,.24);transform:rotate(-16deg)}",',
+    '          ".vinyl-arm-head::after{content:\\"\\";position:absolute;left:3px;bottom:-4px;width:3px;height:6px;border-radius:2px;background:#8e8e98;transform:rotate(12deg)}",',
+    '          "html.dark .vinyl-arm-base{background:radial-gradient(circle at 36% 32%,#5a5a62,#34343a 60%,#1e1e22)}",',
+    '          "html.dark .vinyl-arm-rod{background:linear-gradient(90deg,#55555e,#9a9aa4 45%,#3c3c44)}",',
+    '          "html.dark .vinyl-arm-head{background:linear-gradient(180deg,#4a4a52,#2c2c32)}"',
+    '        ].join("\\n");',
+    '        document.head.appendChild(st);',
+    '      }',
+    '      if (!document.getElementById("npVinyl295")) {',
+    '        var wrap = document.querySelector(".np-art-wrap");',
+    '        if (!wrap) return;',
+    '        var v = document.createElement("div");',
+    '        v.className = "np-vinyl"; v.id = "npVinyl295"; v.setAttribute("aria-hidden", "true");',
+    '        v.innerHTML = "<div class=\\"vinyl-disc\\"><div class=\\"vinyl-label\\"></div><div class=\\"vinyl-hole\\"></div></div>" +',
+    '          "<div class=\\"vinyl-arm\\"><div class=\\"vinyl-arm-rod\\"></div><div class=\\"vinyl-arm-head\\"></div><div class=\\"vinyl-arm-base\\"></div></div>";',
+    '        wrap.appendChild(v);',
+    '      }',
+    '    } catch (eV295) {}',
+    '  }',
+    ''
+  ].join('\n');
+
+  var REPLACEMENTS = [
+    ['  function applyNpStyle(style) {\n    style = style === "immersive" ? "immersive" : "classic";',
+     FRONT + '  function applyNpStyle(style) {\n    style = (style === "immersive" || style === "vinyl") ? style : "classic";',
+     'apply-style', 1],
+    ['      np.classList.toggle("immersive", style === "immersive");',
+     '      np.classList.toggle("immersive", style === "immersive");\n      np.classList.toggle("vinyl", style === "vinyl");\n      if (style === "vinyl") ensureVinyl295();',
+     'toggle-class', 1],
+    ['      toast(b.dataset.np === "immersive" ? "播放页：沉浸模式" : "播放页：经典模式");',
+     '      toast(b.dataset.np === "immersive" ? "播放页：沉浸模式" : b.dataset.np === "vinyl" ? "播放页：唱片模式" : "播放页：经典模式");',
+     'toast', 1]
+  ];
+
+  function patchAppJs(appJs) {
+    var out = appJs, counts = {};
+    // marker: 兼容 v293 直叠与 v294(汽水)之上叠加
+    if (out.indexOf('am-qishui-v294 */') >= 0) {
+      counts.marker = out.split('am-qishui-v294 */').length - 1;
+      out = out.split('am-qishui-v294 */').join('am-qishui-v294 am-vinyl-v295 */');
+    } else {
+      counts.marker = out.split('am-dock-v293 */').length - 1;
+      out = out.split('am-dock-v293 */').join('am-dock-v293 am-vinyl-v295 */');
+    }
+    if (!counts.marker) throw new Error('anchor missing marker');
+    for (var i = 0; i < REPLACEMENTS.length; i++) {
+      var from = REPLACEMENTS[i][0], to = REPLACEMENTS[i][1], label = REPLACEMENTS[i][2];
+      var n = out.split(from).length - 1;
+      counts[label] = n;
+      if (n < 1) throw new Error('anchor missing ' + label + ' count=' + n);
+      out = out.split(from).join(to);
+    }
+    return { appJs: out, counts: counts };
+  }
+
+  function patchIndexHtml(html) {
+    var counts = {};
+    var hintFrom = '<div class="set-hint">经典卡片 / 沉浸海报（取色融合）</div>';
+    counts.hint = html.split(hintFrom).length - 1;
+    if (!counts.hint) throw new Error('anchor missing set-hint');
+    html = html.split(hintFrom).join('<div class="set-hint">经典卡片 / 沉浸海报（取色融合）/ 唱片（唱臂唱盘）</div>');
+    var btnFrom = '<button type="button" data-np="immersive">沉浸</button>';
+    counts.button = html.split(btnFrom).length - 1;
+    if (!counts.button) throw new Error('anchor missing immersive button');
+    html = html.split(btnFrom).join(btnFrom + '\n            <button type="button" data-np="vinyl">唱片</button>');
+    return { html: html, counts: counts };
+  }
+
+  (function injectFrontend() {
+    try {
+      if (typeof DshBundledWeb === 'undefined' || !DshBundledWeb) { warn('inject skip: no DshBundledWeb'); return; }
+      var entry = DshBundledWeb['https://am-4u2.pages.dev/'];
+      if (!entry || !entry.assets || !entry.assets['app.js']) { warn('inject skip: no music assets'); return; }
+      var appDef = entry.assets['app.js'];
+      var appJs = Buffer.from(appDef.data, 'base64').toString('utf8');
+      if (appJs.indexOf('am-vinyl-v295') >= 0) { log('inject already present'); return; }
+      if (appJs.indexOf('am-dock-v293') < 0) { warn('inject skip: v293 patch not present'); return; }
+      var patched = patchAppJs(appJs);
+      appJs = patched.appJs;
+      new Function(appJs);
+      var ver = 'vinyl295' + require('node:crypto').createHash('md5').update(appJs).digest('hex').slice(0, 10);
+      appDef.data = Buffer.from(appJs, 'utf8').toString('base64');
+      appDef.version = ver;
+      delete appDef.gzip;
+      var htmlDef = entry.assets['index.html'];
+      var htmlCounts = {};
+      if (htmlDef) {
+        var html = Buffer.from(htmlDef.data, 'base64').toString('utf8');
+        if (html.indexOf('data-np="vinyl"') < 0) {
+          var hp = patchIndexHtml(html);
+          html = hp.html; htmlCounts = hp.counts;
+        }
+        var before = html;
+        html = html.replace(/(assets\/app\.js\?v=)[^"']+/g, '$1' + ver);
+        html = html.replace(/(assets\/style\.css\?v=)[^"']+/g, '$1' + ver);
+        if (html !== before || htmlCounts.button) { htmlDef.data = Buffer.from(html, 'utf8').toString('base64'); delete htmlDef.gzip; }
+        else warn('inject html version ref not found');
+      }
+      try { if (typeof DshFastAssetBuffers !== 'undefined' && DshFastAssetBuffers) DshFastAssetBuffers.clear(); } catch (e) {}
+      log('inject ok app.js bytes=' + appJs.length + ' version=' + ver + ' counts=' + JSON.stringify(patched.counts) + ' html=' + JSON.stringify(htmlCounts));
+    } catch (e) { warn('inject fail', e && e.message); }
+  })();
+  globalThis.__AM_VINYL295_TEST = { SEG: SEG, patchAppJs: patchAppJs, patchIndexHtml: patchIndexHtml };
+  log('loaded ' + SEG);
+})();
+// ===== end am-vinyl-v295 =====
+
+// ===== am-scroll-v296 (appended segment, baseline v294+am-vinyl-v295) =====
+// Kimura 2026-12-23 视频: Apple Music 主页不能滑动。
+// 页面侧硬化: 当前页滚动容器强制 overflow-y/touch-action/pointer-events,
+// 横滑行与底栏同时允许 pan-x pan-y, 底栏玻璃层永不挡触摸,
+// 当前页去掉 will-change/transform 合成层(WebView 滚动容器带合成层易卡死)。
+// 壳子侧根因修复在 GDriplay WebviewImmersiveMode(去掉反复强藏守卫)。
+// 整段可删回滚。日志 [amScroll296]。
+(function () {
+  if (globalThis.__AM_SCROLL_V296) return;
+  globalThis.__AM_SCROLL_V296 = true;
+  var SEG = 'am-scroll-v296';
+  function log() { try { console.log.apply(console, ['[amScroll296]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  function warn() { try { console.warn.apply(console, ['[amScroll296][warn]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  var CSS = [
+    '/* am-scroll-v296: 主页滑动硬化 */',
+    '.page.on{overflow-y:auto!important;overflow-x:hidden!important;touch-action:pan-y!important;pointer-events:auto!important;will-change:auto!important;transform:none!important;-webkit-overflow-scrolling:touch!important}',
+    '.h-row,.rec-row,.tabbar{touch-action:pan-x pan-y!important;-webkit-overflow-scrolling:touch!important}',
+    '.tabbar{overflow-x:auto!important;overflow-y:hidden!important}',
+    '.dock::after{pointer-events:none!important}',
+    '.np:not(.open),.sheet-mask:not(.open),.q-pop-mask:not(.open),.src-editor-mask:not(.open){pointer-events:none!important}',
+    '#detailPage:not(.open){pointer-events:none!important}'
+  ].join('\n');
+  (function injectFrontend() {
+    try {
+      if (typeof DshBundledWeb === 'undefined' || !DshBundledWeb) { warn('inject skip: no DshBundledWeb'); return; }
+      var entry = DshBundledWeb['https://am-4u2.pages.dev/'];
+      if (!entry || !entry.assets || !entry.assets['app.js']) { warn('inject skip: no music assets'); return; }
+      var appDef = entry.assets['app.js'];
+      var appJs = Buffer.from(appDef.data, 'base64').toString('utf8');
+      if (appJs.indexOf('am-scroll-v296') >= 0) { log('inject already present'); return; }
+      if (appJs.indexOf('am-vinyl-v295') < 0) { warn('inject skip: v295 patch not present'); return; }
+      appJs = appJs.replace('am-vinyl-v295 */', 'am-vinyl-v295 am-scroll-v296 */');
+      new Function(appJs);
+      var ver = 'scroll296' + require('node:crypto').createHash('md5').update(appJs).digest('hex').slice(0, 10);
+      appDef.data = Buffer.from(appJs, 'utf8').toString('base64');
+      appDef.version = ver;
+      delete appDef.gzip;
+      var cssDef = entry.assets['style.css'];
+      if (!cssDef) { warn('inject skip: no style.css'); return; }
+      var cssText = Buffer.from(cssDef.data, 'base64').toString('utf8');
+      if (cssText.indexOf('am-scroll-v296') < 0) cssText = cssText + '\n' + CSS + '\n';
+      cssDef.data = Buffer.from(cssText, 'utf8').toString('base64');
+      cssDef.version = ver;
+      delete cssDef.gzip;
+      var htmlDef = entry.assets['index.html'];
+      if (htmlDef) {
+        var html = Buffer.from(htmlDef.data, 'base64').toString('utf8');
+        var before = html;
+        html = html.replace(/(assets\/app\.js\?v=)[^"']+/g, '$1' + ver);
+        html = html.replace(/(assets\/style\.css\?v=)[^"']+/g, '$1' + ver);
+        if (html !== before) { htmlDef.data = Buffer.from(html, 'utf8').toString('base64'); delete htmlDef.gzip; }
+        else warn('inject html version ref not found');
+      }
+      try { if (typeof DshFastAssetBuffers !== 'undefined' && DshFastAssetBuffers) DshFastAssetBuffers.clear(); } catch (e) {}
+      log('inject ok version=' + ver + ' cssBytes=' + cssText.length);
+    } catch (e) { warn('inject fail', e && e.message); }
+  })();
+  globalThis.__AM_SCROLL296_TEST = { SEG: SEG, CSS: CSS };
+  log('loaded ' + SEG);
+})();
+// ===== end am-scroll-v296 =====
+
+
+// ===== am-resolve-v297 (appended segment, baseline v296) =====
+// Kimura 2026-12-23: GD音乐原生插件解析用 Apple Music 里的同一套。
+// 本段把包内 Apple Music app.js 的默认 LX 音源清单与 resolveBySource
+// 原样抽出在猫包 Node 服务端运行,挂本地接口
+// /website/guangyapan/amresolve297?source=&id=&name=&artist=&album=&cover=&duration=&hash=&mid=&quality=
+// 六平台音源数与网页版一致: QQ9 网易8 酷我9 酷狗9 咪咕9 汽水2。
+// 整段可删回滚 v296。日志 [amResolve297]。
+(function () {
+  if (globalThis.__AM_RESOLVE_V297) return;
+  globalThis.__AM_RESOLVE_V297 = true;
+  function log() { try { console.log.apply(console, ['[amResolve297]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  function warn() { try { console.warn.apply(console, ['[amResolve297][warn]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  try { process.on('unhandledRejection', function () {}); } catch (e) {}
+  var fix = { route: false, resolver: false, sources: 0 };
+  var resolver = null, resolverErr = '';
+
+  function httpText(url, opts, redirects) {
+    opts = opts || {}; redirects = redirects == null ? 5 : redirects;
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish(v) { if (!done) { done = true; resolve(v); } }
+      try {
+        var u = new URL(url);
+        var lib = u.protocol === 'https:' ? require('node:https') : require('node:http');
+        var body = opts.body;
+        if (body != null && typeof body !== 'string') body = JSON.stringify(body);
+        var headers = Object.assign({ 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36' }, opts.headers || {});
+        if (body != null) headers['Content-Length'] = Buffer.byteLength(body);
+        var req = lib.request({
+          hostname: u.hostname, port: u.port || undefined,
+          path: u.pathname + u.search, method: opts.method || 'GET', headers: headers,
+        }, function (res) {
+          if ([301, 302, 303, 307, 308].indexOf(res.statusCode) >= 0 && res.headers.location && redirects > 0) {
+            try { res.resume(); } catch (e) {}
+            finish(httpText(new URL(res.headers.location, url).href, opts, redirects - 1));
+            return;
+          }
+          var chunks = [], size = 0;
+          res.on('data', function (d) { size += d.length; if (size < 4 * 1024 * 1024) chunks.push(d); });
+          res.on('end', function () { finish({ text: Buffer.concat(chunks).toString('utf8'), status: res.statusCode }); });
+        });
+        req.on('error', function () { finish({ text: '', status: 0 }); });
+        req.setTimeout((opts.timeout || 8) * 1000, function () { try { req.destroy(); } catch (e) {} finish({ text: '', status: 0 }); });
+        if (body != null) req.write(body);
+        req.end();
+      } catch (e) { finish({ text: '', status: 0 }); }
+    });
+  }
+
+  function extractFn(lines, name) {
+    var start = -1;
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].indexOf('function ' + name + '(') >= 0 && /^  (async )?function /.test(lines[i])) { start = i; break; }
+    }
+    if (start < 0) throw new Error('fn missing ' + name);
+    var end = lines.length;
+    for (var j = start + 1; j < lines.length; j++) {
+      if (/^  (async )?function [A-Za-z_$]/.test(lines[j])) { end = j; break; }
+    }
+    return lines.slice(start, end).join('\n');
+  }
+
+  function buildResolver() {
+    if (resolver) return resolver;
+    if (typeof DshBundledWeb === 'undefined' || !DshBundledWeb) throw new Error('no DshBundledWeb');
+    var entry = DshBundledWeb['https://am-4u2.pages.dev/'];
+    if (!entry || !entry.assets || !entry.assets['app.js']) throw new Error('no music assets');
+    var appJs = Buffer.from(entry.assets['app.js'].data, 'base64').toString('utf8');
+    var lines = appJs.split('\n');
+    var vars = lines.filter(function (l) { return /^  var BUILTIN_LX_[A-Z_]+ = /.test(l) || /^  var YNX_KEY = /.test(l); }).join('\n');
+    var srcStart = -1, srcEnd = -1;
+    for (var i = 0; i < lines.length; i++) if (lines[i].indexOf('S.sources = [') >= 0) { srcStart = i; break; }
+    for (var j = srcStart + 1; j < lines.length; j++) if (/^    \];/.test(lines[j])) { srcEnd = j; break; }
+    if (srcStart < 0 || srcEnd < 0) throw new Error('sources list missing');
+    var srcArr = lines.slice(srcStart, srcEnd + 1).join('\n');
+    var fnNames = ['normPlat', 'platToLxCode', 'cleanPlayMid', 'toLxQuality', 'parseLxScriptMeta',
+      'lxMd5', 'buildLxHost', 'getLxRequestHandler', 'runLxPluginMusicUrl', 'srcPlatforms',
+      'coverUrl', 'fixCover', 'detectQualityFromUrl', 'tagPlayUrl', 'apiLevelToPlayQ',
+      'qualityMeets', 'ynxType', 'nxLevel', 'xhFetchText', 'xhDeviceId', 'xhEnsureToken',
+      'xhMapQuality', 'resolveChangqingDirect', 'resolveYuxiXinghaiDirect', 'resolveBySource'];
+    var fns = fnNames.map(function (n) { return extractFn(lines, n); }).join('\n');
+    var prelude = [
+      'var S = { platform: "qq", quality: "320k", lxScript: "", sources: [] };',
+      'var _lxHandlerCache = {}; var _xhToken = ""; var _xhTokenAt = 0; var _xhDeviceId = "";',
+      'var localStorage = { getItem: function () { return null; }, setItem: function () {} };',
+      'async function adapterRequest(url, opts) { var r = await __httpText(String(url), opts || {}); return r.text; }',
+      'async function reqFetch(url, opts) { var r = await __httpText(String(url), opts || {});',
+      '  if (!r.text) return null;',
+      '  try { var j = JSON.parse(r.text); if (j && typeof j === "object") j._http = r.status; return j; }',
+      '  catch (e) { return { _text: r.text, _http: r.status }; } }',
+    ].join('\n');
+    var code = prelude + '\n' + vars + '\n' + srcArr + '\n' + fns +
+      '\n;return { sources: S.sources, resolveBySource: resolveBySource, cleanPlayMid: cleanPlayMid };';
+    resolver = new Function('__httpText', code)(httpText);
+    fix.resolver = true;
+    fix.sources = resolver.sources.filter(function (s) { return s.enabled; }).length;
+    log('resolver ready sources=' + resolver.sources.map(function (s) {
+      return s.id + '(' + (s.platforms || []).length + (s.enabled ? '' : ',off') + ')';
+    }).join(' '));
+    return resolver;
+  }
+
+  function probeSize(url) {
+    return new Promise(function (resolve) {
+      try {
+        var u = new URL(url);
+        var lib = u.protocol === 'https:' ? require('node:https') : require('node:http');
+        var req = lib.request({
+          hostname: u.hostname, path: u.pathname + u.search, method: 'GET',
+          headers: { Range: 'bytes=0-0', 'User-Agent': 'Mozilla/5.0' },
+        }, function (res) {
+          var cr = String(res.headers['content-range'] || '');
+          var m = cr.match(/\/(\d+)\s*$/);
+          try { res.destroy(); } catch (e) {}
+          resolve(m ? Number(m[1]) : Number(res.headers['content-length'] || 0));
+        });
+        req.on('error', function () { resolve(0); });
+        req.setTimeout(6000, function () { try { req.destroy(); } catch (e) {} resolve(0); });
+        req.end();
+      } catch (e) { resolve(0); }
+    });
+  }
+
+  async function resolveSong(q) {
+    var api = buildResolver();
+    var plat = String(q.source || 'qq');
+    var song = {
+      source: plat, name: String(q.name || ''), artist: String(q.artist || ''),
+      album: String(q.album || ''), cover: String(q.cover || ''),
+      songmid: String(q.id || ''), id: String(q.id || ''),
+      mid: String(q.mid || q.id || ''), hash: String(q.hash || ''),
+      interval: Number(q.duration || 0), duration: Number(q.duration || 0),
+    };
+    if (plat === 'migu') song.copyrightId = song.id;
+    var quality = String(q.quality || '320k');
+    var chain = api.sources.filter(function (s) {
+      return s.enabled && (s.platforms || []).indexOf(plat) >= 0;
+    });
+    log('resolve plat=' + plat + ' id=' + song.id + ' chain=' + chain.map(function (s) { return s.id; }).join(','));
+    var mid = api.cleanPlayMid(song);
+    var jobs = chain.map(function (src) {
+      var t0 = Date.now();
+      var job = Promise.resolve()
+        .then(function () { return api.resolveBySource(src, song, mid, quality); })
+        .then(async function (u) {
+          if (!u) return null;
+          u = String(u).split('#aq_q=')[0].trim();
+          if (!/^https?:\/\//i.test(u)) return null;
+          // 汽水试听拦截：与网页版 qsIsPreview294 同判据
+          if (plat === 'qishui' && song.interval >= 60 && /douyinvod\.com/i.test(u)) {
+            var total = await probeSize(u);
+            var br = quality === '128k' ? 128000 : 320000;
+            if (total && total < song.interval * br / 8 * 0.5) {
+              log('src=' + src.id + ' preview reject total=' + total);
+              return null;
+            }
+          }
+          var host = ''; try { host = new URL(u).hostname; } catch (e) {}
+          log('src=' + src.id + ' ok ms=' + (Date.now() - t0) + ' host=' + host);
+          return { url: u, source: src.id, quality: quality };
+        })
+        .catch(function (e) { log('src=' + src.id + ' fail ms=' + (Date.now() - t0) + ' ' + String(e && e.message || e).slice(0, 80)); return null; });
+      var timeout = new Promise(function (r) { setTimeout(function () { r(null); }, 18000); });
+      return Promise.race([job, timeout]);
+    });
+    // 第一个非空结果胜出
+    return await new Promise(function (resolve) {
+      var left = jobs.length;
+      if (!left) { resolve(null); return; }
+      jobs.forEach(function (p) {
+        p.then(function (r) {
+          if (r) resolve(r);
+          else if (--left === 0) resolve(null);
+        });
+      });
+    });
+  }
+
+  async function handleResolve(req, reply) {
+    var q = (req && req.query) || {};
+    if (!q.id || !q.source) { reply.code(400).send({ code: 400, error: 'missing source/id' }); return; }
+    try {
+      var r = await resolveSong(q);
+      if (!r) { reply.code(404).send({ code: 404, error: 'no source' }); return; }
+      reply.code(200).header('content-type', 'application/json; charset=utf-8')
+        .send(JSON.stringify({ code: 200, url: r.url, source: r.source, quality: r.quality }));
+    } catch (e) {
+      resolverErr = String(e && e.message || e);
+      warn('resolve fail', resolverErr);
+      reply.code(502).send({ code: 502, error: resolverErr });
+    }
+  }
+
+  try {
+    if (typeof wlt === 'function') {
+      var _wlt = wlt;
+      wlt = async function (t) {
+        var r = await _wlt(t);
+        try {
+          if (t && t.get) { t.get('/amresolve297', handleResolve); fix.route = true; log('route mounted /website/guangyapan/amresolve297'); }
+        } catch (e) { warn('mount route fail', e && e.message); }
+        return r;
+      };
+      log('wlt wrapped amresolve297 route');
+    } else warn('wlt not found');
+  } catch (e) { warn('wrap wlt fail', e && e.message); }
+
+  globalThis.__AM_RESOLVE297_TEST = { fix: fix, buildResolver: buildResolver, resolveSong: resolveSong };
+  log('loaded am-resolve-v297');
+})();
+// ===== end am-resolve-v297 =====
+
+
+// ===== am-panpl-v298 (appended segment, baseline v297) =====
+// Kimura 2026-12-23: GD音乐原生插件资料库网盘歌单接真实数据。
+// 网页版网盘歌单本体已在包内 pan-playlist-v7 段（光鸭「音乐」文件夹
+// 子文件夹=歌单、音频文件=歌曲，spider panpl 路由
+// /spider/panpl/3/playlists|songs|stream，读猫包已扫光鸭登录态）。
+// 本段只把同一套 handler 挂到插件已能通的本地 website 前缀下：
+//   GET /website/guangyapan/ampan298/playlists[?force=1]
+//   GET /website/guangyapan/ampan298/songs?fid=
+//   GET|HEAD /website/guangyapan/ampan298/stream?fileId=&gcid=&name=
+// 未登录光鸭时 playlists/songs 返回 {logged:false,...}，stream 403。
+// 整段可删回滚 v297。日志 [amPan298]。
+(function () {
+  if (globalThis.__AM_PANPL_V298) return;
+  globalThis.__AM_PANPL_V298 = true;
+  function log() { try { console.log.apply(console, ['[amPan298]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  function warn() { try { console.warn.apply(console, ['[amPan298][warn]'].concat(Array.prototype.map.call(arguments, String))); } catch (e) {} }
+  var fix = { route: false, handlers: 0 };
+
+  function panHandlers() {
+    var T = globalThis.__PANPL_TEST;
+    if (!T || !T.spider || typeof T.spider.api !== 'function') throw new Error('panpl spider missing');
+    var map = {};
+    var fake = {
+      get: function (p, h) { map['GET ' + p] = h; },
+      post: function (p, h) { map['POST ' + p] = h; },
+      head: function (p, h) { map['HEAD ' + p] = h; },
+    };
+    return Promise.resolve(T.spider.api(fake)).then(function () { return map; });
+  }
+  var handlersP = null;
+  function getHandlers() {
+    if (!handlersP) handlersP = panHandlers().then(function (m) {
+      fix.handlers = Object.keys(m).length;
+      log('panpl handlers captured n=' + fix.handlers);
+      return m;
+    });
+    return handlersP;
+  }
+  function delegate(path) {
+    return async function (req, reply) {
+      try {
+        var m = await getHandlers();
+        var h = m['GET ' + path] || m['HEAD ' + path];
+        if (!h) { reply.code(502).send({ code: 502, error: 'panpl handler missing ' + path }); return; }
+        log(path, 'serverDb=' + !!(req && req.server && req.server.db));
+        var r = await h(req, reply);
+        // playlists/songs handler 返回对象由 fastify 自动 JSON；stream 已 reply.send
+        return r;
+      } catch (e) {
+        warn('delegate fail', path, e && e.message);
+        try { reply.code(502).send({ code: 502, error: String(e && e.message || e) }); } catch (x) {}
+      }
+    };
+  }
+
+  try {
+    if (typeof wlt === 'function') {
+      var _wlt = wlt;
+      wlt = async function (t) {
+        var r = await _wlt(t);
+        try {
+          if (t && t.get) {
+            t.get('/ampan298/playlists', delegate('/playlists'));
+            t.get('/ampan298/songs', delegate('/songs'));
+            t.get('/ampan298/stream', delegate('/stream'));
+            try { t.head('/ampan298/stream', delegate('/stream')); } catch (e) {}
+            fix.route = true;
+            log('route mounted /website/guangyapan/ampan298/*');
+          }
+        } catch (e) { warn('mount route fail', e && e.message); }
+        return r;
+      };
+      log('wlt wrapped ampan298 routes');
+    } else warn('wlt not found');
+  } catch (e) { warn('wrap wlt fail', e && e.message); }
+
+  globalThis.__AM_PAN298_TEST = { fix: fix, getHandlers: getHandlers };
+  log('loaded am-panpl-v298');
+})();
+// ===== end am-panpl-v298 =====
 

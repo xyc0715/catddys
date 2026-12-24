@@ -63876,3 +63876,246 @@ log('loaded', SEG, 'patch applied');
 })();
 // ===== end am-panpl-v298 =====
 
+
+// ===== hongguo-guest-v300 (appended segment) =====
+// 红果两源（hongguo / hongguo_kore）修复，整段可删，删段 == v298。
+// 根因实测（2026-12-24，真机截图《万妖图录传第十六季》详情集数为空）：
+// 1) 游客设备会话失效：App 详情/取流接口回 200 空正文（EMPTY_RESPONSE），
+//    搜索仍正常；SSR vid_list 已变为 3 个 v1_ 不透明 id（accessible=3），
+//    包内只认数字 vid，详情组装出空集。resetGuestSession 换新游客设备后
+//    App 详情立刻回全 210 集数字 vid，取流探活 206。
+// 2) 包内 axios 自定义 httpsAgent 绕过全局代理，VM 出口撞假 IP TLS EPROTO，
+//    SSR 主页/分类与 CDN 播放代理恒 500。红果相关域名去掉自定义 agent，
+//    走全局 agent（VM 走代理、真机直连）。
+// 本段：detail/search/play 空或失败时重置游客会话、清详情/取流缓存后重试；
+// detail 仍空时直接用 App 详情原始数据组装。日志前缀 [hg300]。
+(function () {
+  if (globalThis.__HGGUEST_V300) return;
+  const LOG = [];
+  function log() {
+    const line = '[hg300] ' + new Date().toISOString() + ' ' + Array.prototype.map.call(arguments, function (x) { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } }).join(' ');
+    LOG.push(line); if (LOG.length > 300) LOG.shift();
+    try { console.log(line); } catch (e) {}
+  }
+  const str = v => v === undefined || v === null ? '' : String(v);
+  const arr = v => Array.isArray(v) ? v : [];
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  // --- 1) 红果域名去掉自定义 httpsAgent，走全局 agent ---
+  try {
+    const httpsMod = require('node:https');
+    if (httpsMod && !httpsMod.__hg300Patched) {
+      const origRequest = httpsMod.request;
+      const HG_HOST = /(^|\.)(hongguoduanju\.com|fqnovel\.com|fqnovelpic\.com|snssdk\.com|qznovelvod\.com|novelvod\.com|douyinvod\.com|byteimg\.com|bytecdn\.cn|pstatp\.com|bytedance\.com|byteoversea\.com)$/;
+      httpsMod.request = function () {
+        try {
+          const args = Array.prototype.slice.call(arguments);
+          const opts = args.find(a => a && typeof a === 'object' && !(a instanceof URL));
+          const urlArg = args.find(a => typeof a === 'string' || a instanceof URL);
+          let host = str(opts && (opts.hostname || opts.host)).replace(/:\d+$/, '');
+          if (!host && urlArg) { try { host = new URL(str(urlArg)).hostname; } catch (e) {} }
+          if (opts && opts.agent && HG_HOST.test(host)) delete opts.agent;
+          return origRequest.apply(this, args);
+        } catch (e) { return origRequest.apply(this, arguments); }
+      };
+      httpsMod.__hg300Patched = true;
+      log('https agent patch installed');
+    }
+  } catch (e) { log('https agent patch fail', e.message); }
+
+  // --- 2) 游客会话重置 + 缓存清理 ---
+  function resetGuest(why) {
+    try {
+      if (typeof HongguoApp !== 'undefined' && HongguoApp && typeof HongguoApp.resetGuestSession === 'function') {
+        HongguoApp.resetGuestSession();
+        log('guest session reset', why || '');
+        return true;
+      }
+    } catch (e) { log('guest reset fail', e.message); }
+    return false;
+  }
+  function clearDetailCache(id) {
+    try { if (typeof Mv !== 'undefined' && Mv && typeof Mv.delete === 'function' && id) Mv.delete('detail:' + id); } catch (e) {}
+  }
+  function clearPlayCache() {
+    try { if (typeof oRi !== 'undefined' && oRi && typeof oRi.clear === 'function') oRi.clear(); } catch (e) {}
+    try { if (typeof cRi !== 'undefined' && cRi && typeof cRi.clear === 'function') cRi.clear(); } catch (e) {}
+  }
+
+  function detailEps(result) {
+    const vod = arr(result && result.list)[0];
+    if (!vod) return 0;
+    return str(vod.vod_play_url).split('$$$')[0].split('#').filter(Boolean).length;
+  }
+  function playHasUrl(result) {
+    if (!result) return false;
+    if (Array.isArray(result.url)) return result.url.some(u => /^https?:\/\//.test(str(u)));
+    return /^https?:\/\//.test(str(result.url));
+  }
+
+  // detail 兜底：直接用 App 详情原始数据组装（数字 vid 全集）
+  async function buildDetailFromApp(id) {
+    let lastErr = null;
+    for (let i = 0; i < 3; i++) {
+      try {
+        const d = await HongguoApp.fetchAppDetailRaw(id);
+        const vids = arr(d && d.video_list).slice()
+          .sort((a, b) => (Number(a && a.vid_index) || 0) - (Number(b && b.vid_index) || 0))
+          .map(x => str(x && (x.vid || x.item_id)).trim()).filter(v => /^\d+$/.test(v));
+        if (vids.length) {
+          const cover = typeof xRi === 'function' ? xRi(str(d.series_cover || d.cover)) : str(d.series_cover || d.cover);
+          log('detail from app', id, str(d.series_title || d.title), 'eps=' + vids.length);
+          return { list: [{
+            vod_id: id,
+            vod_name: str(d.series_title || d.title),
+            vod_pic: cover,
+            vod_remarks: '全' + vids.length + '集',
+            vod_content: str(d.series_intro || d.intro),
+            vod_play_from: '红果',
+            vod_play_url: vids.map((v, n) => '第' + (n + 1) + '集$' + v).join('#')
+          }] };
+        }
+        lastErr = new Error('app detail video_list empty');
+      } catch (e) { lastErr = e; log('detail from app try', i + 1, e.message); }
+      resetGuest('detail-from-app');
+      await sleep(700 * (i + 1));
+    }
+    throw lastErr || new Error('app detail empty');
+  }
+
+  function wrapHandler(key, path, orig) {
+    return async function (req, resp) {
+      const body = (req && req.body) || {};
+      const rawId = Array.isArray(body.id) ? body.id[0] : body.id;
+      const id = str(rawId).trim();
+      let result = null, origErr = null;
+      try { result = await orig(req, resp); } catch (e) { origErr = e; }
+
+      if (path === '/detail') {
+        for (let i = 0; i < 2 && detailEps(result) === 0; i++) {
+          log(key, path, 'empty eps, reset guest retry', i + 1, origErr ? origErr.message : '');
+          resetGuest('detail-empty');
+          clearDetailCache(id);
+          await sleep(600 * (i + 1));
+          try { result = await orig(req, resp); origErr = null; } catch (e) { origErr = e; result = null; }
+        }
+        if (detailEps(result) === 0 && /^\d+$/.test(id)) {
+          try { return await buildDetailFromApp(id); }
+          catch (e) { log(key, path, 'app fallback fail', e.message); }
+        }
+        if (origErr && !result) throw origErr;
+        return result;
+      }
+
+      if (path === '/play') {
+        for (let i = 0; i < 2 && !playHasUrl(result); i++) {
+          log(key, path, 'empty url, reset guest retry', i + 1, origErr ? origErr.message : '');
+          resetGuest('play-empty');
+          clearPlayCache();
+          await sleep(600 * (i + 1));
+          try { result = await orig(req, resp); origErr = null; } catch (e) { origErr = e; result = null; }
+        }
+        if (origErr && !result) throw origErr;
+        return result;
+      }
+
+      if (path === '/search') {
+        if ((origErr || !arr(result && result.list).length) && str(body.wd || body.key).trim()) {
+          log(key, path, 'empty, reset guest retry', origErr ? origErr.message : '');
+          resetGuest('search-empty');
+          await sleep(600);
+          try {
+            const retry = await orig(req, resp);
+            if (arr(retry && retry.list).length) return retry;
+            if (!result) result = retry;
+          } catch (e) { if (!result) origErr = e; }
+        }
+        if (origErr && !result) throw origErr;
+        return result;
+      }
+
+      // home / homeVod / category：失败或空列表重试一次（agent 修复后原链应通）
+      const empty = !result || (path === '/home' ? !arr(result.class).length : !arr(result.list).length);
+      if (origErr || empty) {
+        log(key, path, 'orig', origErr ? 'fail ' + origErr.message : 'empty', 'retry once');
+        await sleep(600);
+        try {
+          const retry = await orig(req, resp);
+          const retryEmpty = !retry || (path === '/home' ? !arr(retry.class).length : !arr(retry.list).length);
+          if (!retryEmpty) return retry;
+          if (!result) result = retry;
+        } catch (e) { if (!result) origErr = e; }
+      }
+      if (origErr && !result) throw origErr;
+      return result;
+    };
+  }
+
+  function wrapProxy(key, orig) {
+    return async function (req, resp) {
+      try { return await orig(req, resp); }
+      catch (e) {
+        const sent = resp && (resp.sent || (resp.raw && resp.raw.headersSent));
+        if (sent) throw e;
+        log(key, 'proxy fail', e.message, 'reset guest retry');
+        resetGuest('proxy-fail');
+        clearPlayCache();
+        await sleep(600);
+        return orig(req, resp);
+      }
+    };
+  }
+
+  function wrapApi(key, origApi) {
+    const wrapped = async function (fastify) {
+      const proxy = new Proxy(fastify, {
+        get: function (target, prop) {
+          if (prop === 'post') {
+            return function (path, handler) {
+              if (['/home', '/homeVod', '/category', '/detail', '/search', '/play'].includes(path)) {
+                return target.post(path, wrapHandler(key, path, handler));
+              }
+              return target.post(path, handler);
+            };
+          }
+          if (prop === 'all' || prop === 'get' || prop === 'head') {
+            return function (path, handler) {
+              if (str(path).indexOf('/proxy/') >= 0) return target[prop](path, wrapProxy(key, handler));
+              return target[prop](path, handler);
+            };
+          }
+          const v = target[prop];
+          return typeof v === 'function' ? v.bind(target) : v;
+        }
+      });
+      return origApi(proxy);
+    };
+    wrapped.__hg300Wrapped = true;
+    try { Object.keys(origApi).forEach(function (k) { if (wrapped[k] === undefined) wrapped[k] = origApi[k]; }); } catch (e) {}
+    return wrapped;
+  }
+
+  const origBr = $Br;
+  $Br = function () {
+    let r;
+    try { r = origBr.apply(null, arguments); } catch (e) { log('register call fail', e.message); throw e; }
+    const add = function (list) {
+      try {
+        arr(list).forEach(function (s) {
+          const key = s && s.meta && s.meta.key;
+          if ((key === 'hongguo' || key === 'hongguo_kore') && s.api && !s.api.__hg300Wrapped) {
+            s.api = wrapApi(key, s.api);
+            log('wrapped', key, s.meta.name);
+          }
+        });
+      } catch (e) { log('wrap fail', e.message); }
+      return list;
+    };
+    if (r && typeof r.then === 'function') return r.then(add);
+    return add(r);
+  };
+  globalThis.__HGGUEST_V300 = { br: true };
+  globalThis.__HG300_LOG = LOG;
+  log('segment loaded (hongguo-guest-v300), $Br wrapped');
+})();
+

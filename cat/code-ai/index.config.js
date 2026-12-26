@@ -38,7 +38,7 @@ var JJ_PROVIDERS = [
 var JJ_PROVIDER_KEYS = JJ_PROVIDERS.map((provider) => provider.key);
 
 // src/util/caidou/danmu-defaults.js
-var danmuPort = 9999;
+var danmuPort = 65535;
 var danmuToken = "87654321";
 var danmuOrigin = "http://127.0.0.1:" + danmuPort;
 var builtinDanmuSource = {
